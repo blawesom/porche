@@ -99,6 +99,10 @@ usage/metering, placement views, host allocation.
 3. P0 services: tenant-plane (scheduler in-process), admin-plane, KMS v0
    (dev-mode KEK per E-15); host-agent gains the tonic/mTLS dual channel
    (doc 12 §6) — reconcile shape (store+verbs) already survives from the PoC.
+   **Scoped** (2026-12-06): doc 16 — six slices (proto/channel scaffolding,
+   KMS v0, tenant-plane, admin-plane, host dual channel + reconciler, CP VM +
+   integration evidence); the drain-wins precedence lands in the reconciler,
+   not the store.
 4. `ImportImage` → build-worker (controlled rebuild, FR-31/32) + version
    registry + signed pipeline (doc 01 §8.1 acceptance: "deployed by the signed
    pipeline, not by hand").
