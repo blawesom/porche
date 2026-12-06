@@ -71,7 +71,7 @@ impl ConsoleApi for PocConsole {
             });
         match self
             .store
-            .admit_create(&spec, &WorkloadState::Creating, quota.as_ref())
+            .admit_create(&spec, &WorkloadState::Starting, quota.as_ref())
         {
             Ok(AdmitOutcome::Admitted) => {}
             Ok(AdmitOutcome::DuplicateId) => {

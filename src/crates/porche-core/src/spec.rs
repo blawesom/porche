@@ -49,18 +49,32 @@ pub struct WorkloadSpec {
     pub gw6: String,
 }
 
-/// Host-local lifecycle state. The P0 agent splits desired vs reported state (doc 12
-/// §1); at PoC scale one transition covers both.
+/// Workload lifecycle state — the **doc 09 names** (the frozen map's
+/// vocabulary): `pending → scheduled → starting → running → stopped`, plus
+/// `failed` and the terminal `reaped`. The P0 tenant-plane walks the whole
+/// chain (admission → scheduler → placement → convergence); at PoC scale
+/// admission lands straight in `starting` (single host — placement is
+/// immediate) and a stop goes `running → stopped` in one transition (the
+/// PoC stop is synchronous under the executor lock). `reaped` is the P0
+/// terminal — teardown done, the record outlives the object (doc 09
+/// conventions); the PoC's wipe deletes the row instead (the same-id
+/// re-create flow the MS-1 user test pins).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WorkloadState {
+    /// Admitted, awaiting the scheduler (P0).
+    Pending,
+    /// Placement decided — host + placement reason (P0).
+    Scheduled,
     /// netns → volume → VM convergence in progress.
-    Creating,
+    Starting,
     Running,
-    /// stop ordered (VM down; volume and netns kept).
-    Stopping,
+    /// Stop complete (VM down; volume and netns kept).
     Stopped,
     Failed { reason: String },
+    /// Teardown complete — the object is gone, the record stays (P0; the
+    /// PoC's wipe deletes the row).
+    Reaped,
 }
 
 impl WorkloadSpec {

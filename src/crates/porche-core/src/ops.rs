@@ -20,7 +20,7 @@ pub enum OpsError {
     WrongState(String, WorkloadState, &'static str),
 }
 
-/// create: validate → Creating → converge (netns → volume → VM) → Running.
+/// create: validate → Starting → converge (netns → volume → VM) → Running.
 /// On convergence failure the whole thing is torn down (kill → unmap → wipe) —
 /// nothing half-built survives, and volume material gets wipe semantics even on the
 /// failure path (E-6).
@@ -30,7 +30,7 @@ pub fn create<S: DesiredStateStore, E: Executor>(
     spec: WorkloadSpec,
 ) -> Result<(), OpsError> {
     spec.validate().map_err(OpsError::InvalidSpec)?;
-    store.upsert(&spec, &WorkloadState::Creating)?;
+    store.upsert(&spec, &WorkloadState::Starting)?;
 
     let converged = exec
         .setup_netns(&spec)
@@ -59,7 +59,9 @@ pub fn create<S: DesiredStateStore, E: Executor>(
     }
 }
 
-/// stop: Running → Stopping → VM down → Stopped. Volume and netns are kept.
+/// stop: Running → VM down → Stopped. Volume and netns are kept. The doc-09
+/// state set has no in-flight stop state — the PoC stop is synchronous under
+/// the executor lock, so the row goes `running → stopped` in one transition.
 pub fn stop<S: DesiredStateStore, E: Executor>(
     store: &S,
     exec: &mut E,
@@ -73,15 +75,17 @@ pub fn stop<S: DesiredStateStore, E: Executor>(
             "running",
         ));
     }
-    store.set_state(id, &WorkloadState::Stopping)?;
     exec.stop_vm(id)?;
     store.set_state(id, &WorkloadState::Stopped)?;
     Ok(())
 }
 
-/// wipe: Running|Stopped → kill → unmap → wipe (E-6) → row deleted. The report is
-/// the §7.2 probe record; a failed teardown leaves the row behind as `failed` —
-/// a workload that did not provably wipe is not "gone" (FR-3).
+/// wipe: any non-reaped state → kill → unmap → wipe (E-6) → row deleted.
+/// The report is the §7.2 probe record; a failed teardown leaves the row
+/// behind as `failed` — a workload that did not provably wipe is not "gone"
+/// (FR-3). (The P0 plane marks the row `reaped` instead of deleting it — the
+/// record outlives the object; the PoC keeps deletion for the same-id
+/// re-create flow.)
 pub fn wipe<S: DesiredStateStore, E: Executor>(
     store: &S,
     exec: &mut E,
@@ -90,15 +94,17 @@ pub fn wipe<S: DesiredStateStore, E: Executor>(
 ) -> Result<WipeReport, OpsError> {
     let record = store.get(id)?.ok_or_else(|| OpsError::NotFound(id.into()))?;
     match record.state {
-        WorkloadState::Running
+        WorkloadState::Pending
+        | WorkloadState::Scheduled
+        | WorkloadState::Starting
+        | WorkloadState::Running
         | WorkloadState::Stopped
-        | WorkloadState::Creating
         | WorkloadState::Failed { .. } => {}
-        WorkloadState::Stopping => {
+        WorkloadState::Reaped => {
             return Err(OpsError::WrongState(
                 id.into(),
                 record.state,
-                "stop in flight — wait for stopped, then wipe",
+                "already reaped",
             ))
         }
     }

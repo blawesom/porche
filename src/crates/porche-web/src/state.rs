@@ -87,7 +87,6 @@ pub fn console_signals(text: &str) -> ConsoleSignals {
 pub enum DisplayState {
     Pending,
     Running,
-    Stopping,
     Stopped,
     /// Derived: the console carries `porche.done rc=N` (or the VM powered down
     /// without one) AND the VM socket is gone — see this module's header.
@@ -100,7 +99,6 @@ impl DisplayState {
         match self {
             DisplayState::Pending => "pending".into(),
             DisplayState::Running => "running".into(),
-            DisplayState::Stopping => "stopping".into(),
             DisplayState::Stopped => "stopped".into(),
             DisplayState::Done(Some(rc)) => format!("done (rc={rc})"),
             DisplayState::Done(None) => "done (rc=?)".into(),
@@ -110,7 +108,7 @@ impl DisplayState {
 
     pub fn css(&self) -> &'static str {
         match self {
-            DisplayState::Pending | DisplayState::Stopping => "warn",
+            DisplayState::Pending => "warn",
             DisplayState::Running => "ok",
             DisplayState::Stopped => "",
             DisplayState::Done(Some(rc)) if *rc == 0 => "ok",
@@ -137,9 +135,10 @@ pub fn derive_state(
         return DisplayState::Done(signals.done_rc.unwrap());
     }
     match store_state {
-        WorkloadState::Stopping => DisplayState::Stopping,
         WorkloadState::Stopped => DisplayState::Stopped,
-        WorkloadState::Creating => DisplayState::Pending,
+        // the P0 terminal: teardown done, the record stays — the console
+        // reads it as stopped-gone (the PoC deletes reaped rows instead)
+        WorkloadState::Reaped => DisplayState::Stopped,
         WorkloadState::Running => {
             if signals.power_down && !socket_present {
                 // VM exited on its own without printing a done marker
@@ -148,6 +147,11 @@ pub fn derive_state(
                 DisplayState::Running
             }
         }
+        // pending / scheduled (P0) and starting (PoC convergence) all read
+        // as "pending" on the console
+        WorkloadState::Pending
+        | WorkloadState::Scheduled
+        | WorkloadState::Starting => DisplayState::Pending,
         WorkloadState::Failed { .. } => unreachable!("handled above"),
     }
 }

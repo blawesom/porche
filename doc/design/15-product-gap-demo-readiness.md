@@ -87,8 +87,15 @@ usage/metering, placement views, host allocation.
 
 1. Extract `ConsoleApi` trait (method names = the frozen map) + fix the
    create-path races; split `handlers.rs` along its commented seams.
+   **Done** (2026-11-21, `52911db`+).
 2. Store schema to doc-09 shape (origin-tagged rows, state names, idempotent
    order ids) — single migration, before plane code.
+   **Done** (2026-12-06): schema v1 — table keyed `(id, origin)` (tenant row +
+   admin order row coexist; the drain-wins precedence is the reconciler's rule,
+   doc 12 Fig 12.3), doc-09 state names (`pending/scheduled/starting/running/
+   stopped/failed/reaped`), `apply_order(order_id, revision)` idempotent
+   per row; v0→v1 one-transaction migration on open (retired `creating`→
+   `starting`, `stopping`→`stopped` remapped in `state_json`).
 3. P0 services: tenant-plane (scheduler in-process), admin-plane, KMS v0
    (dev-mode KEK per E-15); host-agent gains the tonic/mTLS dual channel
    (doc 12 §6) — reconcile shape (store+verbs) already survives from the PoC.

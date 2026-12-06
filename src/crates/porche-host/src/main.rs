@@ -136,10 +136,12 @@ fn main() -> ExitCode {
                     .map(|v| format!("{}M", v.size_mib))
                     .unwrap_or_else(|| "-".into());
                 let state = match r.state {
-                    porche_core::WorkloadState::Creating => "creating".to_string(),
+                    porche_core::WorkloadState::Pending => "pending".to_string(),
+                    porche_core::WorkloadState::Scheduled => "scheduled".to_string(),
+                    porche_core::WorkloadState::Starting => "starting".to_string(),
                     porche_core::WorkloadState::Running => "running".to_string(),
-                    porche_core::WorkloadState::Stopping => "stopping".to_string(),
                     porche_core::WorkloadState::Stopped => "stopped".to_string(),
+                    porche_core::WorkloadState::Reaped => "reaped".to_string(),
                     porche_core::WorkloadState::Failed { reason } => format!("failed({reason})"),
                 };
                 println!(

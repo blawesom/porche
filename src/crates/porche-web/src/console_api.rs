@@ -91,7 +91,7 @@ pub trait ConsoleApi: Send + Sync {
     /// the row is `Creating` — the detail page's poll observes the rest.
     fn create_workload(&self, ctx: &CallCtx, spec: WorkloadSpec) -> Result<(), ApiError>;
 
-    /// `StopWorkload`: Running → Stopping → VM down → Stopped (volume and
+    /// `StopWorkload`: Running → VM down → Stopped (volume and
     /// netns kept).
     fn stop_workload(&self, ctx: &CallCtx, id: &str) -> Result<(), ApiError>;
 
