@@ -61,7 +61,7 @@ console_create() { # $1=id $2=command [ $3=volume_mib ] [ $4=ip6 ]
     --data-urlencode "vcpu=1" \
     --data-urlencode "ram_mib=128" \
     --data-urlencode "volume_mib=${3:-}" \
-    --data-urlencode "ip6=${4:-fd42:1:1::$((RANDOM % 60000 + 1))}" \
+    --data-urlencode "ip6=${4:-fd42:1:1::$(printf '%04x' $((RANDOM % 65536)))}" \
     --data-urlencode "gw6=fd42:1:1::ff" \
     "$WU/w/new"
 }
