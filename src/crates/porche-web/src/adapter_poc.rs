@@ -12,7 +12,7 @@
 
 use crate::audit::AuditLog;
 use crate::console_api::{ApiError, CallCtx, ConsoleApi, ImageInfo};
-use crate::state::{console_path, derive_events, read_console, EventLine};
+use crate::state::{console_path, derive_events, fresh_console, EventLine};
 use crate::TenantEntry;
 use porche_core::{ops, AdmitOutcome, DesiredStateStore, QuotaLimits, Record, WipeReport, WorkloadSpec, WorkloadState};
 use porche_host::exec::DirectExecutor;
@@ -130,16 +130,14 @@ impl ConsoleApi for PocConsole {
     fn get_console(&self, ctx: &CallCtx, id: &str) -> Result<String, ApiError> {
         // cross-tenant → the empty tail (MS-1 rule: never another tenant's
         // serial log; a 404 would leak that the id exists)
-        if self
+        match self
             .store
             .get_for_tenant(&ctx.tenant_id, id)
             .ok()
             .flatten()
-            .is_some()
         {
-            Ok(read_console(&self.data_dir, id))
-        } else {
-            Ok(String::new())
+            Some(r) => Ok(fresh_console(&self.data_dir, id, r.created_at)),
+            None => Ok(String::new()),
         }
     }
 
@@ -152,7 +150,7 @@ impl ConsoleApi for PocConsole {
         else {
             return Err(ApiError::NotFound(format!("workload not found: {id}")));
         };
-        let console = read_console(&self.data_dir, id);
+        let console = fresh_console(&self.data_dir, id, r.created_at);
         let log_mtime = std::fs::metadata(console_path(&self.data_dir, id))
             .and_then(|m| m.modified())
             .ok()

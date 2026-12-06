@@ -5,7 +5,7 @@
 
 use crate::audit::epoch_utc;
 use crate::console_api::{CallCtx, ConsoleApi};
-use crate::state::{console_signals, derive_state, read_console, vm_socket_present};
+use crate::state::{console_signals, derive_state, fresh_console, vm_socket_present};
 use crate::AppState;
 use askama::Template;
 use axum::http::StatusCode;
@@ -64,7 +64,7 @@ pub(crate) fn image_options(app: &AppState, ctx: &CallCtx, selected_for: &str) -
 }
 
 pub(crate) fn row_of(app: &AppState, r: &Record) -> WorkloadRow {
-    let console = read_console(&app.data_dir, &r.spec.id);
+    let console = fresh_console(&app.data_dir, &r.spec.id, r.created_at);
     let signals = console_signals(&console);
     let socket = vm_socket_present(&app.data_dir, &r.spec.id);
     let d = derive_state(&r.state, &signals, socket);
@@ -104,7 +104,7 @@ pub(crate) fn volume_rows(app: &AppState, ctx: &CallCtx) -> Vec<VolumeRow> {
     let mut rows: Vec<VolumeRow> = records
         .iter()
         .map(|r| {
-            let console = read_console(&app.data_dir, &r.spec.id);
+            let console = fresh_console(&app.data_dir, &r.spec.id, r.created_at);
             let d = derive_state(
                 &r.state,
                 &console_signals(&console),

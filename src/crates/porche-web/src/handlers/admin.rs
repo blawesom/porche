@@ -3,7 +3,7 @@
 //! then it speaks the seam the user surface already does.
 
 use crate::console_api::CallCtx;
-use crate::state::{console_path, derive_events, read_console, EventLine};
+use crate::state::{console_path, derive_events, fresh_console, EventLine};
 use super::views::{hostname, image_options, row_of};
 use crate::AppState;
 use askama::Template;
@@ -191,7 +191,7 @@ pub(crate) async fn host_detail(State(app): State<Arc<AppState>>) -> Html<String
     let workloads: Vec<HostWorkloadEvents> = records
         .iter()
         .map(|r| {
-            let console = read_console(&app.data_dir, &r.spec.id);
+            let console = fresh_console(&app.data_dir, &r.spec.id, r.created_at);
             let log_mtime = std::fs::metadata(console_path(&app.data_dir, &r.spec.id))
                 .and_then(|m| m.modified())
                 .ok()

@@ -199,6 +199,17 @@ impl Executor for DirectExecutor {
                     .map_err(|e| ExecuteError::Vm(format!("mkdir: {e}")))?;
             }
         }
+        // A fresh incarnation of the ID gets a fresh capture: truncate any log
+        // left by a previous run before the VMM opens the serial file. (The
+        // console-side stale-log rule in porche-web::state::fresh_console
+        // covers the display until this point; the truncate keeps the file
+        // itself — and the wipe's marker scan — scoped to this run.)
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&console)
+            .map_err(|e| ExecuteError::Vm(format!("console log: {e}")))?;
 
         // The VMM runs jailed inside the workload netns (doc 14 §2: process boundary
         // and network boundary coincide). Absolute binary path — see clh_binary().
@@ -244,6 +255,9 @@ impl Executor for DirectExecutor {
     fn teardown(&mut self, id: &str, markers: &Markers) -> Result<WipeReport, ExecuteError> {
         // 1. kill VM → unmap → wipe (FR-3 order). Best-effort stop first.
         self.stop_vm(id)?;
+        // the captured serial goes with the workload — a deleted row leaves no
+        // log for the next incarnation of the ID to inherit (MS-6 e2e walk)
+        let _ = std::fs::remove_file(self.console_path(id));
 
         let mut report = WipeReport {
             mapper_absent: true,

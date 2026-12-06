@@ -30,6 +30,28 @@ pub fn read_console(data_dir: &Path, id: &str) -> String {
     std::fs::read_to_string(console_path(data_dir, id)).unwrap_or_default()
 }
 
+/// The console log of the row's OWN incarnation. A log whose last write
+/// predates the row's `created_at` belongs to a previous run of the same ID:
+/// the row is ordered seconds before the VMM opens (and truncates) the
+/// serial file at vm.create, and in that gap — and on any later read of a
+/// file the capture never refreshed — the previous run's markers would
+/// render as this workload's `done (rc=N)` and events (found by the MS-6
+/// e2e operator walk, 2026-12-06: a fresh row displayed a `porche.done rc=0`
+/// stamped minutes before its own creation). A pre-creation log reads as
+/// empty until the new capture writes.
+pub fn fresh_console(data_dir: &Path, id: &str, created_at: i64) -> String {
+    let stale = std::fs::metadata(console_path(data_dir, id))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| (d.as_secs() as i64) < created_at)
+        .unwrap_or(false);
+    if stale {
+        return String::new();
+    }
+    read_console(data_dir, id)
+}
+
 /// What the console log proves. `done_rc` is `Some(n)` when `porche.done rc=n`
 /// was seen with a readable number, `Some(None)` when the marker is there but
 /// the number is not readable, `None` when no done marker exists at all.
@@ -307,5 +329,46 @@ mod tests {
         // an ordered stop stays `stopped` without a done marker
         let stopped = WorkloadState::Stopped;
         assert_eq!(derive_state(&stopped, &quiet, false), DisplayState::Stopped);
+    }
+
+    fn set_mtime(path: &std::path::Path, t: std::time::SystemTime) {
+        let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        let ft = std::fs::FileTimes::new().set_modified(t);
+        f.set_times(ft).unwrap();
+    }
+
+    // The ID-reuse phantom (MS-6 e2e walk): a log last written BEFORE the row
+    // was created belongs to the previous incarnation — it must read as empty,
+    // never as this row's signals.
+    #[test]
+    fn stale_log_predating_row_creation_reads_as_empty() {
+        let dir = std::env::temp_dir().join(format!("porche-stale-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("consoles")).unwrap();
+        let path = dir.join("consoles").join("w1.log");
+        std::fs::write(&path, "porche.ready\nporche.done rc=0\n").unwrap();
+
+        let now = std::time::SystemTime::now();
+        let created_at = now
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+
+        // mtime two seconds before the row → stale → empty
+        let past = now - std::time::Duration::from_secs(2);
+        set_mtime(&path, past);
+        assert_eq!(
+            fresh_console(&dir, "w1", created_at),
+            "",
+            "a log predating the row is the previous run's, not this one's"
+        );
+
+        // mtime at/after the row → the row's own capture → content visible
+        set_mtime(&path, now);
+        assert_eq!(
+            fresh_console(&dir, "w1", created_at),
+            "porche.ready\nporche.done rc=0\n"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

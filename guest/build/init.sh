@@ -36,6 +36,27 @@ ip route add "$gw/128" dev eth0
 ip route add default via "$gw" dev eth0
 
 # --- the PERF-1 T1 marker -------------------------------------------------------
+
+# --- DAD barrier (2026-12-06, MS-6, rev 2) -------------------------------------------
+# the just-added global address is TENTATIVE for ~1 s (DAD). Until it clears,
+# the kernel sources the guest's global traffic from its link-local address,
+# and the host anti-spoof (SEC-43 subset) correctly drops those frames — a
+# workload touching the network in its first second would see a black hole.
+# Wait it out, bounded (10 s). PURE-SHELL pattern match on purpose: this
+# busybox build compiles in the grep applet but /bin ships no grep symlink,
+# so rev 1's `grep -q tentative` no-opped (rc 127 -> loop condition false).
+n=0
+while :; do
+    A="$(ip -6 addr show eth0 2>/dev/null || true)"
+    case "$A" in
+        *tentative*) ;;
+        *) break ;;
+    esac
+    n=$((n + 1))
+    [ "$n" -ge 10 ] && break
+    sleep 1
+done
+
 echo "porche.ready" > /dev/console
 
 # --- workload command: porche.cmd=<base64 shell string> --------------------------

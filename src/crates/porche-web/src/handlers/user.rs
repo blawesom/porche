@@ -6,7 +6,7 @@ use super::auth::{actor_of, audit, TenantCtx};
 use crate::audit::epoch_utc;
 use crate::console_api::{ApiError, CallCtx, ConsoleApi};
 use crate::state::{
-    console_signals, derive_state, read_console, vm_socket_present, DisplayState, EventLine,
+    console_signals, derive_state, fresh_console, vm_socket_present, DisplayState, EventLine,
 };
 use super::views::{
     error_page, hostname, image_options, not_found_page, row_of, volume_rows, ImageOpt,
@@ -264,7 +264,7 @@ pub(crate) async fn workload_detail(
                 .api
                 .get_events(&ctx, &id)
                 .unwrap_or_default();
-            let console = read_console(&app.data_dir, &id);
+            let console = fresh_console(&app.data_dir, &id, r.created_at);
             let signals = console_signals(&console);
             let socket = vm_socket_present(&app.data_dir, &id);
             let d = derive_state(&r.state, &signals, socket);
