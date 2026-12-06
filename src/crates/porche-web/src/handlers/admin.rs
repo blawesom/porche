@@ -2,9 +2,9 @@
 //! direct store reads until the admin-plane API lands (P0/P1, doc 15) —
 //! then it speaks the seam the user surface already does.
 
+use super::views::{hostname, image_options, row_of};
 use crate::console_api::CallCtx;
 use crate::state::{console_path, derive_events, fresh_console, EventLine};
-use super::views::{hostname, image_options, row_of};
 use crate::AppState;
 use askama::Template;
 use axum::extract::State;
@@ -124,6 +124,9 @@ struct FleetPage {
 }
 
 pub(crate) async fn fleet(State(app): State<Arc<AppState>>) -> Html<String> {
+    if app.admin.is_some() {
+        return plane_admin(app, false).await;
+    }
     let records = app.store.list().unwrap_or_default();
     let allocs: Vec<AllocRow> = records
         .iter()
@@ -148,7 +151,8 @@ pub(crate) async fn fleet(State(app): State<Arc<AppState>>) -> Html<String> {
         .collect();
     images.sort();
     FleetPage {
-        version: env!("CARGO_PKG_VERSION"), base: app.base_path.clone(),
+        version: env!("CARGO_PKG_VERSION"),
+        base: app.base_path.clone(),
         hostname: hostname(),
         osrelease: read_trim("/proc/sys/kernel/osrelease"),
         clh_version: app.clh.version.clone(),
@@ -186,6 +190,9 @@ struct HostDetailPage {
 }
 
 pub(crate) async fn host_detail(State(app): State<Arc<AppState>>) -> Html<String> {
+    if app.admin.is_some() {
+        return plane_admin(app, true).await;
+    }
     let records = app.store.list().unwrap_or_default();
     let mut event_count = 0;
     let workloads: Vec<HostWorkloadEvents> = records
@@ -209,7 +216,8 @@ pub(crate) async fn host_detail(State(app): State<Arc<AppState>>) -> Html<String
         })
         .collect();
     HostDetailPage {
-        version: env!("CARGO_PKG_VERSION"), base: app.base_path.clone(),
+        version: env!("CARGO_PKG_VERSION"),
+        base: app.base_path.clone(),
         hostname: hostname(),
         osrelease: read_trim("/proc/sys/kernel/osrelease"),
         clh_version: app.clh.version.clone(),
@@ -220,4 +228,112 @@ pub(crate) async fn host_detail(State(app): State<Arc<AppState>>) -> Html<String
     .render()
     .unwrap()
     .into()
+}
+
+// --- doc 16 §3.4w: AdminPlane gRPC projection ----------------------------------
+
+struct PlaneHostRow {
+    id: String,
+    state: String,
+    css: &'static str,
+    fabric: String,
+    identity: String,
+    workloads: String,
+}
+
+#[derive(Template)]
+#[template(path = "plane_admin.html")]
+struct PlaneAdminPage {
+    version: &'static str,
+    base: String,
+    audit_view: bool,
+    error: Option<String>,
+    hosts: Vec<PlaneHostRow>,
+    audits: Vec<porche_ctl::v1::AuditEntry>,
+}
+
+async fn plane_admin(app: Arc<AppState>, audit_view: bool) -> Html<String> {
+    let admin = app.admin.as_ref().expect("gRPC admin").clone();
+    let a2 = admin.clone();
+    let hosts = tokio::task::spawn_blocking(move || a2.list_hosts())
+        .await
+        .unwrap_or_else(|e| Err(crate::console_api::ApiError::Failed(format!("join: {e}"))));
+    let mut error = None;
+    let hosts = match hosts {
+        Ok(h) => h,
+        Err(e) => {
+            error = Some(format!("ListHosts: {e}"));
+            Vec::new()
+        }
+    };
+    let hosts = hosts
+        .into_iter()
+        .map(|h| PlaneHostRow {
+            css: if h.state == "online" { "ok" } else { "warn" },
+            id: h.id,
+            state: h.state,
+            fabric: if h.fabric_ip6.is_empty() {
+                "—".into()
+            } else {
+                h.fabric_ip6
+            },
+            identity: h.cert_fingerprint,
+            workloads: if h.active_workload_ids.is_empty() {
+                "none reported".into()
+            } else {
+                h.active_workload_ids.join(", ")
+            },
+        })
+        .collect();
+    let audits = match tokio::task::spawn_blocking(move || admin.audit(200)).await {
+        Ok(Ok(entries)) => entries,
+        Ok(Err(e)) => {
+            error = Some(format!("ReadAudit: {e}"));
+            Vec::new()
+        }
+        Err(e) => {
+            error = Some(format!("ReadAudit join: {e}"));
+            Vec::new()
+        }
+    };
+    PlaneAdminPage {
+        version: env!("CARGO_PKG_VERSION"),
+        base: app.base_path.clone(),
+        audit_view,
+        error,
+        hosts,
+        audits,
+    }
+    .render()
+    .unwrap()
+    .into()
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct DrainForm {
+    host: String,
+    workload: String,
+    reason: String,
+    lift: Option<String>,
+}
+
+pub(crate) async fn drain_workload(
+    State(app): State<Arc<AppState>>,
+    axum::Form(form): axum::Form<DrainForm>,
+) -> axum::response::Response {
+    let Some(admin) = app.admin.clone() else {
+        return axum::response::Html("drain/lift requires --backend grpc".to_string())
+            .into_response();
+    };
+    let lift = form.lift.is_some();
+    let result = tokio::task::spawn_blocking(move || {
+        admin.drain(form.host, form.workload, form.reason, lift)
+    })
+    .await;
+    use axum::response::IntoResponse;
+    match result {
+        Ok(Ok(_)) => axum::response::Redirect::to(&format!("{}/a", app.base_path)).into_response(),
+        Ok(Err(e)) => axum::response::Html(format!("drain/lift rejected: {e}")).into_response(),
+        Err(e) => axum::response::Html(format!("drain/lift join failed: {e}")).into_response(),
+    }
 }

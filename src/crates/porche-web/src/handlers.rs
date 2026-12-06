@@ -18,7 +18,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use std::sync::Arc;
 
-use admin::{fleet, host_detail};
+use admin::{drain_workload, fleet, host_detail};
 use auth::auth_mw;
 use user::{
     console_tail, create_form, create_submit, delete_volume, delete_workload, images,
@@ -47,12 +47,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/w/{id}/delete", post(delete_workload))
         .route("/a", get(fleet))
         .route("/a/host", get(host_detail))
+        .route("/a/drain", post(drain_workload))
         .route("/htmx.js", get(htmx_js))
         .route("/w/images", get(images));
-    let r = r.layer(axum::middleware::from_fn_with_state(
-        state.clone(),
-        auth_mw,
-    ));
+    let r = r.layer(axum::middleware::from_fn_with_state(state.clone(), auth_mw));
     // E-30: behind a reverse proxy the whole tree nests under the prefix;
     // `nest` strips it before route matching (a middleware URI rewrite
     // cannot — axum matches on the original request path). Direct mode
@@ -67,7 +65,10 @@ pub fn router(state: Arc<AppState>) -> Router {
 
 async fn htmx_js() -> Response {
     (
-        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
         crate::HTMX_JS,
     )
         .into_response()
@@ -115,22 +116,28 @@ mod tests {
         base_path: String,
         tenants: Vec<(String, crate::TenantEntry)>,
     ) -> Arc<AppState> {
-        let dir = std::env::temp_dir().join(format!("porche-web-test-{tag}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("porche-web-test-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let store = std::sync::Arc::new(porche_core::SqliteStore::open(dir.join("store.sqlite3")).unwrap());
+        let store =
+            std::sync::Arc::new(porche_core::SqliteStore::open(dir.join("store.sqlite3")).unwrap());
         let exec = std::sync::Arc::new(std::sync::Mutex::new(DirectExecutor::new(
-            &dir, dir.join("keys.json"),
+            &dir,
+            dir.join("keys.json"),
         )));
-        let audit = std::sync::Arc::new(std::sync::Mutex::new(AuditLog::open(dir.join("audit.jsonl"))));
+        let audit = std::sync::Arc::new(std::sync::Mutex::new(AuditLog::open(
+            dir.join("audit.jsonl"),
+        )));
         Arc::new(AppState {
-            api: crate::adapter_poc::PocConsole::new(
+            api: Arc::new(crate::adapter_poc::PocConsole::new(
                 std::sync::Arc::clone(&store),
                 std::sync::Arc::clone(&exec),
                 dir.clone(),
                 tenants.clone(),
                 std::sync::Arc::clone(&audit),
-            ),
+            )),
+            admin: None,
             tenants,
             store,
             exec,
@@ -138,7 +145,9 @@ mod tests {
             audit,
             user_token,
             admin_token,
-            clh: crate::ClhPin { version: "test".into() },
+            clh: crate::ClhPin {
+                version: "test".into(),
+            },
             base_path,
         })
     }
@@ -183,10 +192,20 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "user token must never open /a");
+        assert_eq!(
+            res.status(),
+            StatusCode::UNAUTHORIZED,
+            "user token must never open /a"
+        );
         let page = body_string(res).await;
-        assert!(page.contains("401 — authentication required"), "no 401 page body");
-        assert!(page.contains("admin"), "401 page must name the admin surface");
+        assert!(
+            page.contains("401 — authentication required"),
+            "no 401 page body"
+        );
+        assert!(
+            page.contains("admin"),
+            "401 page must name the admin surface"
+        );
 
         // admin token on /w → strict 401 page (user domain)
         let res = router
@@ -200,7 +219,11 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "admin token must never open /w");
+        assert_eq!(
+            res.status(),
+            StatusCode::UNAUTHORIZED,
+            "admin token must never open /w"
+        );
 
         // missing token on a protected page → 401 page (not a 200 landed page)
         let res = router
@@ -253,15 +276,157 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
     }
 
-    // Focused MS-1 test: the create form renders (with the live image listing).
+    // doc 16 slice 3.4w: the actual router against BOTH live planes. The web
+    // process has no-plane-direct-store access here: every read/mutation takes
+    // the gRPC seam, exactly as --backend grpc does in production.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn grpc_backend_serves_tenant_and_admin_surfaces() {
+        use porche_ctl::store::{MemAdminStore, MemTenantStore, TenantStore};
+        use porche_ctl::v1::{
+            admin_plane_client::AdminPlaneClient, admin_plane_server::AdminPlaneServer,
+            tenant_plane_server::TenantPlaneServer, Image,
+        };
+
+        let tenant_store = Arc::new(MemTenantStore::default());
+        tenant_store
+            .put_image(Image {
+                digest: format!("sha256:{}", "b".repeat(64)),
+                manifest: "fixture".into(),
+            })
+            .await
+            .unwrap();
+        let tl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ta = tl.local_addr().unwrap();
+        tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(TenantPlaneServer::new(
+                    porche_ctl::tenant_service::TenantPlaneService::new(tenant_store, false),
+                ))
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(tl)),
+        );
+        let al = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let aa = al.local_addr().unwrap();
+        tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(AdminPlaneServer::new(
+                    porche_ctl::admin_service::AdminPlaneService::new(
+                        Arc::new(MemAdminStore::default()),
+                        false,
+                    ),
+                ))
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(al)),
+        );
+
+        let base = test_app("grpc-pages");
+        let old = Arc::try_unwrap(base).unwrap_or_else(|_| panic!("test app still held"));
+        let app = Arc::new(AppState {
+            api: Arc::new(crate::rpc::GrpcConsole::new(format!("http://{ta}"))),
+            admin: Some(Arc::new(crate::rpc::GrpcAdmin::new(format!("http://{aa}")))),
+            ..old
+        });
+        let router = router(app);
+
+        let create=router.clone().oneshot(Request::builder().method("POST").uri("/w/new")
+            .header(header::AUTHORIZATION,"Bearer user-secret").header(header::CONTENT_TYPE,"application/x-www-form-urlencoded")
+            .body(Body::from(format!("id=web1&image_digest=sha256:{}&command=true&vcpu=1&ram_mib=128&volume_mib=&ip6=fd42::2&gw6=fd42::ff","b".repeat(64)))).unwrap()).await.unwrap();
+        assert_eq!(create.status(), StatusCode::SEE_OTHER);
+        let list = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/w")
+                    .header(header::AUTHORIZATION, "Bearer user-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let page = body_string(list).await;
+        assert!(
+            page.contains("web1"),
+            "tenant /w list did not show the remote row: {page}"
+        );
+
+        let mut client = None;
+        for _ in 0..30 {
+            match AdminPlaneClient::connect(format!("http://{aa}")).await {
+                Ok(c) => {
+                    client = Some(c);
+                    break;
+                }
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+            }
+        }
+        let mut client = client.unwrap();
+        let (_tx, rx) = tokio::sync::mpsc::channel(4);
+        let mut req = tonic::Request::new(tokio_stream::wrappers::ReceiverStream::new(rx));
+        req.metadata_mut()
+            .insert("x-porche-host-id", "host-web".parse().unwrap());
+        client.host_channel(req).await.unwrap();
+        let page = body_string(
+            router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/a")
+                        .header(header::AUTHORIZATION, "Bearer admin-secret")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert!(
+            page.contains("host-web"),
+            "host channel was not listed on /a"
+        );
+
+        let drain = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/a/drain")
+                    .header(header::AUTHORIZATION, "Bearer admin-secret")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(
+                        "host=host-web&workload=web1&reason=offline+test",
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(drain.status(), StatusCode::SEE_OTHER);
+        let page = body_string(
+            router
+                .oneshot(
+                    Request::builder()
+                        .uri("/a")
+                        .header(header::AUTHORIZATION, "Bearer admin-secret")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert!(
+            page.contains("DrainWorkload"),
+            "audit did not show the drain action: {page}"
+        );
+        assert!(
+            page.contains("offline test"),
+            "audit reason was not rendered: {page}"
+        );
+    }
+
+    // Focused MS-1 test: the create form renders (with the active image listing).
     #[tokio::test]
     async fn create_form_renders() {
         let app = test_app("form");
         std::fs::create_dir_all(app.data_dir.join("images")).unwrap();
-        let img = app
-            .data_dir
-            .join("images")
-            .join("sha256:bbbb");
+        let img = app.data_dir.join("images").join("sha256:bbbb");
         std::fs::create_dir_all(&img).unwrap();
         std::fs::write(img.join("manifest.txt"), "kernel 6.18.57 sha256:cccc\n").unwrap();
 
@@ -281,7 +446,10 @@ mod tests {
         let page = body_string(res).await;
         assert!(page.contains("image_digest"), "form missing digest select");
         assert!(page.contains("sha256:bbbb"), "form missing live image dir");
-        assert!(page.contains("kernel 6.18.57"), "manifest metadata not shown");
+        assert!(
+            page.contains("kernel 6.18.57"),
+            "manifest metadata not shown"
+        );
         assert!(page.contains("volume"), "form missing volume field");
     }
 
@@ -311,7 +479,10 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
         let page = body_string(res).await;
-        assert!(page.contains("action=\"/porche/user/w\""), "401 form posts under the prefix");
+        assert!(
+            page.contains("action=\"/porche/user/w\""),
+            "401 form posts under the prefix"
+        );
 
         // authenticated page under the prefix renders with prefix-joined links
         let res = router
@@ -327,7 +498,10 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let page = body_string(res).await;
-        assert!(page.contains("href=\"/porche/user/w/new\""), "create link prefix-joined");
+        assert!(
+            page.contains("href=\"/porche/user/w/new\""),
+            "create link prefix-joined"
+        );
 
         // `?token=` under the prefix redirects back under the prefix
         let res = router
@@ -359,7 +533,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
-        assert_eq!(res.headers().get(header::LOCATION).unwrap(), "/porche/user/w");
+        assert_eq!(
+            res.headers().get(header::LOCATION).unwrap(),
+            "/porche/user/w"
+        );
 
         // the admin token still never opens the user surface, prefix or not
         let res = router
@@ -373,7 +550,11 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "domain split holds behind the prefix");
+        assert_eq!(
+            res.status(),
+            StatusCode::UNAUTHORIZED,
+            "domain split holds behind the prefix"
+        );
     }
 
     // MS-2: two tenants — a tenant token lists only its workloads; a
@@ -442,7 +623,11 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(res.status(), StatusCode::NOT_FOUND, "cross-tenant detail must 404");
+        assert_eq!(
+            res.status(),
+            StatusCode::NOT_FOUND,
+            "cross-tenant detail must 404"
+        );
 
         // t1's console tail of wa → empty (no cross-tenant serial leak)
         let res = router
@@ -458,7 +643,10 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let page = body_string(res).await;
-        assert!(!page.contains("porche.ready"), "cross-tenant console must be empty");
+        assert!(
+            !page.contains("porche.ready"),
+            "cross-tenant console must be empty"
+        );
 
         // a tenant token never opens /a
         let res = router
@@ -472,7 +660,11 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "tenant token must never open /a");
+        assert_eq!(
+            res.status(),
+            StatusCode::UNAUTHORIZED,
+            "tenant token must never open /a"
+        );
 
         // admin still sees every row (allocations span tenants)
         let res = router
@@ -488,7 +680,10 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let page = body_string(res).await;
-        assert!(page.contains("wa") && page.contains("wb"), "admin sees all tenants");
+        assert!(
+            page.contains("wa") && page.contains("wb"),
+            "admin sees all tenants"
+        );
     }
 
     // MS-2.M3: quota enforcement — a tenant at its count ceiling cannot
@@ -534,7 +729,11 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(res.status(), StatusCode::OK, "form re-renders on quota reject");
+        assert_eq!(
+            res.status(),
+            StatusCode::OK,
+            "form re-renders on quota reject"
+        );
         let page = body_string(res).await;
         assert!(page.contains("quota"), "rejection must name the quota");
         // and nothing landed in the store
@@ -576,7 +775,11 @@ mod tests {
             .into_iter()
             .filter(|e| e.object == "aud1")
             .collect();
-        assert_eq!(entries.len(), 1, "exactly one audit entry for the mutation (E-26)");
+        assert_eq!(
+            entries.len(),
+            1,
+            "exactly one audit entry for the mutation (E-26)"
+        );
         assert!(
             entries[0].result.starts_with("rejected:"),
             "the single entry is the rejection, got: {:?}",

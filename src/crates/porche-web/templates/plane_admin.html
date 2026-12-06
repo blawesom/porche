@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block crumb %}{% if audit_view %}Host & audit{% else %}Fleet · AdminPlane{% endif %}{% endblock %}
+{% block meta %}AdminPlane gRPC — two-plane boundary{% endblock %}
+{% block content %}
+{% if let Some(e) = error %}<div class="banner err-banner">{{ e }}</div>{% endif %}
+<h1>{% if audit_view %}Plane audit{% else %}Fleet hosts{% endif %}</h1>
+<div class="card">
+  <h2>Hosts (ListHosts)</h2>
+  {% if hosts.is_empty() %}<p class="subtle">No hosts registered. A host appears when it opens Channel A.</p>{% else %}
+  <table>
+    <tr><th>host</th><th>state</th><th>fabric IPv6</th><th>identity</th><th>observed workloads</th></tr>
+    {% for h in hosts %}
+    <tr><td><code>{{ h.id }}</code></td><td><span class="chip {{ h.css }}">{{ h.state }}</span></td><td><code>{{ h.fabric }}</code></td><td class="subtle">{{ h.identity }}</td><td>{{ h.workloads }}</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+  <p class="subtle">Active workload ids are host observations on Channel A. The AdminPlane never reads tenant specs or consoles.</p>
+</div>
+
+{% if !hosts.is_empty() %}
+<div class="card">
+  <h2>Drain / lift</h2>
+  <form method="post" action="{{ base }}/a/drain" class="actions">
+    <label>host <input name="host" placeholder="host id" required></label>
+    <label>workload <input name="workload" placeholder="observed id" required></label>
+    <label>audit reason <input name="reason" placeholder="operator maintenance" required></label>
+    <button type="submit" name="lift" value="">DrainWorkload</button>
+    <button type="submit" name="lift" value="1">LiftDrain</button>
+  </form>
+  <p class="subtle">Drain writes an ADMIN/STOPPED order (drain wins). Lift clears the admin row with an ADMIN/ABSENT order so tenant precedence resumes.</p>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>Audit (ReadAudit · E-26)</h2>
+  {% if audits.is_empty() %}<p class="subtle">No admin mutations recorded yet.</p>{% else %}
+  <table>
+    <tr><th>at (UTC)</th><th>action</th><th>object</th><th>actor</th><th>reason</th></tr>
+    {% for e in audits %}
+    <tr><td>{{ e.at }}</td><td><code>{{ e.action }}</code></td><td>{{ e.object }}</td><td>{{ e.actor }}</td><td>{{ e.detail }}</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+</div>
+{% endblock %}

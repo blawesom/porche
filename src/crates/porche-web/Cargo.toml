@@ -16,7 +16,10 @@ serde_json = "1"
 clap = { version = "4", features = ["derive", "env"] }
 porche-core = { path = "../porche-core" }
 porche-host = { path = "../porche-host" }
+porche-ctl = { path = "../porche-ctl" }
+tonic = "0.12"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+tokio-stream = "0.1"

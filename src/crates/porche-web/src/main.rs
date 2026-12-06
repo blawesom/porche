@@ -22,6 +22,7 @@ mod adapter_poc;
 mod audit;
 mod console_api;
 mod handlers;
+mod rpc;
 mod state;
 
 use audit::AuditLog;
@@ -56,7 +57,10 @@ pub struct AppState {
     /// speaks this, never `store`/`ops` directly. PoC: the in-process adapter
     /// (store + host-agent ops). P1: swap the type to the plane clients —
     /// the UIs do not change (the doc-15 P0 debt this field closes).
-    pub api: adapter_poc::PocConsole,
+    pub api: Arc<dyn console_api::ConsoleApi>,
+    /// AdminPlane client in gRPC mode. None preserves the PoC host-local
+    /// fleet page; Some switches /a to hosts + drain/lift + audit.
+    pub admin: Option<Arc<rpc::GrpcAdmin>>,
 }
 
 /// htmx, vendored (E-28 — no CDN) for live fragments only: console-log tail
@@ -140,6 +144,14 @@ pub enum Surface {
     Admin,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Backend {
+    /// Host-local SQLite + executor (the tested PoC path).
+    Poc,
+    /// Remote TenantPlane/AdminPlane gRPC clients (doc 16 §3.4w).
+    Grpc,
+}
+
 impl Surface {
     fn default_port(self) -> u16 {
         match self {
@@ -186,6 +198,15 @@ struct Cli {
     /// Reverse-proxy path prefix, e.g. /porche/user (E-30). Empty = direct.
     #[arg(long, env = "PORCHE_WEB_BASE_PATH", default_value = "")]
     base_path: String,
+    /// Console backend: in-process PoC or remote plane gRPC adapters.
+    #[arg(long, value_enum, default_value = "poc")]
+    backend: Backend,
+    /// TenantPlane endpoint used by --backend grpc.
+    #[arg(long, default_value = "http://127.0.0.1:9101")]
+    tenant_plane: String,
+    /// AdminPlane endpoint used by --backend grpc.
+    #[arg(long, default_value = "http://127.0.0.1:9102")]
+    admin_plane: String,
     /// `/w` user-surface token.
     #[arg(long, env = "PORCHE_WEB_USER_TOKEN")]
     user_token: Option<String>,
@@ -235,7 +256,9 @@ async fn main() {
         let map: std::collections::BTreeMap<String, TenantEntry> = serde_json::from_str(&text)
             .unwrap_or_else(|e| panic!("porche-web: tenants {}: {e}", path.display()));
         for (tid, e) in map {
-            if tid.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            if tid
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
                 && !tid.is_empty()
                 && tid.len() <= 16
             {
@@ -282,13 +305,20 @@ async fn main() {
     let audit = Arc::new(Mutex::new(AuditLog::open(
         cli.data_dir.join("console-audit.jsonl"),
     )));
-    let api = adapter_poc::PocConsole::new(
-        Arc::clone(&store),
-        Arc::clone(&exec),
-        cli.data_dir.clone(),
-        tenants.clone(),
-        Arc::clone(&audit),
-    );
+    let api: Arc<dyn console_api::ConsoleApi> = match cli.backend {
+        Backend::Poc => Arc::new(adapter_poc::PocConsole::new(
+            Arc::clone(&store),
+            Arc::clone(&exec),
+            cli.data_dir.clone(),
+            tenants.clone(),
+            Arc::clone(&audit),
+        )),
+        Backend::Grpc => Arc::new(rpc::GrpcConsole::new(cli.tenant_plane.clone())),
+    };
+    let admin = match cli.backend {
+        Backend::Grpc => Some(Arc::new(rpc::GrpcAdmin::new(cli.admin_plane.clone()))),
+        Backend::Poc => None,
+    };
 
     let state = Arc::new(AppState {
         store,
@@ -301,6 +331,7 @@ async fn main() {
         tenants: tenants.clone(),
         base_path: base_path.clone(),
         api,
+        admin,
     });
 
     let port = cli.port.unwrap_or_else(|| cli.surface.default_port());

@@ -49,7 +49,7 @@ certificate rotation.
   is the mirror): `CreateWorkload / StopWorkload / DeleteWorkload /
   GetWorkload / ListWorkloads / GetConsole / GetEvents / ListVolumes /
   DeleteVolume / ListImages` on the tenant plane; `ListHosts / DrainWorkload /
-  ReadAudit` on the admin plane (reimage = P1 stub); `EnrollHost / WrapDek /
+  LiftDrain / ReadAudit` on the admin plane (reimage = P1 stub); `EnrollHost / WrapDek /
   UnwrapDek` on the KMS. Each plane also serves the host channel: one
   bidirectional stream per plane per host (deltas down, reports/events up).
 - **mTLS dev CA**: `porche kms` doubles as the dev certificate authority
@@ -86,6 +86,19 @@ certificate rotation.
   (`apply_order(origin=admin)`); the lift deletes the admin row. Reimage =
   stub (returns unsupported).
 
+### 3.4w — both console surfaces over gRPC
+- `porche-web --backend grpc` swaps **both** UIs to the new planes; the default
+  `--backend poc` preserves the MS-6 behavior byte-for-byte.
+- `/w`: the existing synchronous `ConsoleApi` trait stays exact — a dedicated
+  Tokio worker owns the gRPC runtime, and all projection reads stay on the
+  seam (including console text, never CP-local file reads).
+- `/a`: its own `AdminApi` projection displays `ListHosts`, one form pairing
+  `DrainWorkload`/`LiftDrain` with an E-26 reason, and `ReadAudit`. Hosts carry
+  observed workload **ids only**, never tenant specs or console payloads.
+- Dev channels use `x-porche-host-id` metadata; once `--identity` enables mTLS,
+  that metadata is ignored and only the peer certificate subject CN is the
+  host identity (SEC-24).
+
 ### 3.5 — host-agent dual channel + the reconciler
 - New behavior on the existing host-agent role: outbound mTLS to both planes
   (endpoints + identity cert/key from enrollment in the host config).
@@ -111,13 +124,21 @@ certificate rotation.
 - Evidence set (the v1 demo tier minus `ImportImage`, which is step 4): a full
   `CreateWorkload → running → drain → lift → wipe` driven **by the planes, not
   the CLI**; plane-restart and host-reconnect legs; audit + event-table
-  checks; the console `/w` over the **P1 adapter (tonic clients to the planes)**
+  checks; both console surfaces run the **gRPC adapters delivered in 3.4w**
   — the frozen UI survives the swap (doc 12 §9).
 
 ## 4. Sequencing and open points
 
-3.1 → 3.2 → (3.3 ∥ 3.4) → 3.5 → 3.6. Nothing here blocks the MS-6 v0
+3.1 → 3.2 → (3.3 ∥ 3.4) → 3.4w → 3.5 → 3.6. Nothing here blocks the MS-6 v0
 mechanism-proof window (that runs the PoC/CLI path, which stays green).
+
+**Implemented 2026-12-06**: 3.1, 3.3, 3.4 and 3.4w (KMS 3.2 deferred by the
+operator). All 10 TenantPlane calls + Channel B, the host registry + AdminPlane
+drain/lift + Channel A + audit, and both gRPC console backends are live and
+unit/integration-tested offline. Each plane selects `Mem*Store` for dev or
+`Pg*Store` via `--database-url` (same service semantics; PostgreSQL admission
+uses advisory locks + transactions). The loopback browser test cultivates no
+host-side dependency: `/w` create/list + `/a` host registration/drain/audit.
 
 - **Decided (operator, 2026-12-06)**: CP VM placement = `usw1` (3.6).
 - **OPEN (sequencing)**: the v1 tier promises a *tenant REST/gRPC* API. gRPC is

@@ -4,7 +4,7 @@
 //! surfaces use.
 
 use crate::audit::epoch_utc;
-use crate::console_api::{CallCtx, ConsoleApi};
+use crate::console_api::CallCtx;
 use crate::state::{console_signals, derive_state, fresh_console, vm_socket_present};
 use crate::AppState;
 use askama::Template;
@@ -63,8 +63,21 @@ pub(crate) fn image_options(app: &AppState, ctx: &CallCtx, selected_for: &str) -
         .collect()
 }
 
+/// The console text for the row's own incarnation. gRPC reads stay on the
+/// TenantPlane seam — the CP-VM has the console tail, the web process does
+/// not have a host-local serial file of it.
+pub(crate) fn console_text(app: &AppState, r: &Record) -> String {
+    if app.admin.is_some() {
+        app.api
+            .get_console(&CallCtx::read(&r.spec.tenant_id), &r.spec.id)
+            .unwrap_or_default()
+    } else {
+        fresh_console(&app.data_dir, &r.spec.id, r.created_at)
+    }
+}
+
 pub(crate) fn row_of(app: &AppState, r: &Record) -> WorkloadRow {
-    let console = fresh_console(&app.data_dir, &r.spec.id, r.created_at);
+    let console = console_text(app, r);
     let signals = console_signals(&console);
     let socket = vm_socket_present(&app.data_dir, &r.spec.id);
     let d = derive_state(&r.state, &signals, socket);
@@ -104,7 +117,7 @@ pub(crate) fn volume_rows(app: &AppState, ctx: &CallCtx) -> Vec<VolumeRow> {
     let mut rows: Vec<VolumeRow> = records
         .iter()
         .map(|r| {
-            let console = fresh_console(&app.data_dir, &r.spec.id, r.created_at);
+            let console = console_text(app, r);
             let d = derive_state(
                 &r.state,
                 &console_signals(&console),
@@ -137,7 +150,8 @@ struct ErrorPage {
 
 fn render_error(base_path: &str, message: &str, back: &str) -> Html<String> {
     ErrorPage {
-        version: env!("CARGO_PKG_VERSION"), base: base_path.to_string(),
+        version: env!("CARGO_PKG_VERSION"),
+        base: base_path.to_string(),
         message: message.into(),
         back: back.into(),
     }
@@ -150,8 +164,15 @@ pub(crate) fn error_page(app: &AppState, message: &str, back: &str) -> Html<Stri
     render_error(&app.base_path, message, back)
 }
 
-pub(crate) fn not_found_page(app: &AppState, message: &str, back: &str) -> (StatusCode, Html<String>) {
-    (StatusCode::NOT_FOUND, render_error(&app.base_path, message, back))
+pub(crate) fn not_found_page(
+    app: &AppState,
+    message: &str,
+    back: &str,
+) -> (StatusCode, Html<String>) {
+    (
+        StatusCode::NOT_FOUND,
+        render_error(&app.base_path, message, back),
+    )
 }
 pub(crate) fn hostname() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
