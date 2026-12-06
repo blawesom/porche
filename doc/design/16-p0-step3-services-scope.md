@@ -103,9 +103,8 @@ certificate rotation.
 ### 3.6 — control-plane VM + integration evidence
 - Provision per doc 13 §5: `tinav7.c4r8` normal tenancy, PostgreSQL
   (databases `tenant`/`admin`/`kms`), the static musl binaries, an EIP.
-  **OPEN (operator)**: placement — `usw1` (same cell as the node
-  `i-520a2bce`) vs the MS-6 `use2` tenant window; the node dials out, so any
-  reachable cell works; same-cell is the lower-friction default.
+  **Decided (operator, 2026-12-06)**: placement = `usw1` (same cell as node
+  `i-520a2bce`; lower-friction default, node dials out).
 - The node's SG allows egress to the CP; nothing opens on the node (I-11).
 - The node gets the step-2 binary + the 3.5 channel via the merged
   `harness/node-setup.sh` bundle (2026-12-06).
@@ -120,7 +119,7 @@ certificate rotation.
 3.1 → 3.2 → (3.3 ∥ 3.4) → 3.5 → 3.6. Nothing here blocks the MS-6 v0
 mechanism-proof window (that runs the PoC/CLI path, which stays green).
 
-- **OPEN (operator)**: CP VM placement — usw1 vs use2 (3.6).
+- **Decided (operator, 2026-12-06)**: CP VM placement = `usw1` (3.6).
 - **OPEN (sequencing)**: the v1 tier promises a *tenant REST/gRPC* API. gRPC is
   primary (it is the host channel and the console-adapter contract); the REST
   front is an axum mapping over the same service impls — land it with the
