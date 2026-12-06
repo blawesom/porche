@@ -171,8 +171,10 @@ let t = t;
                 }
             }
             // the convergence spawn + the settle audit entry live in the
-            // adapter now — the page layer projects, the seam executes
-            audit(&app, &actor, "CreateWorkload", &form.id, "ordered");
+            // adapter now — the page layer projects, the seam executes. The
+            // settle entry is CreateWorkload's ONE audit entry (the E-26
+            // convention: one per mutation; rejections above are the single
+            // entry on the fail paths).
             Redirect::to(&format!("/w/{}", form.id)).into_response()
         }
         Err(e) => {

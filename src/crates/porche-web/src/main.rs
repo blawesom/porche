@@ -6,7 +6,7 @@
 //! planes; the UIs do not change.
 //!
 //! MS-1 rules this binary enforces:
-//! - **no dry surface, ever** (E-29) — the executor is `Runner::Shell` only.
+//! - **no dry surface, ever** (E-29) — the executor is real-execution only.
 //! - two opaque-token AuthN domains (E-8): `--user-token` for `/w`,
 //!   `--admin-token` for `/a`; cross-domain and missing/invalid tokens are
 //!   strict 401s.
@@ -27,7 +27,7 @@ mod state;
 use audit::AuditLog;
 use clap::{Parser, ValueEnum};
 use porche_core::SqliteStore;
-use porche_host::exec::{DirectExecutor, Runner};
+use porche_host::exec::DirectExecutor;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -276,7 +276,6 @@ async fn main() {
     );
     // E-29: real execution only — `Runner::Dry` and `--dry` do not exist.
     let exec = Arc::new(Mutex::new(DirectExecutor::new(
-        Runner::Shell,
         &cli.data_dir,
         &cli.keys_file,
     )));

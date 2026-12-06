@@ -83,7 +83,7 @@ mod tests {
     use crate::audit::AuditLog;
     use axum::body::Body;
     use http_body_util::BodyExt;
-    use porche_host::exec::{DirectExecutor, Runner};
+    use porche_host::exec::DirectExecutor;
     use tower::util::ServiceExt;
 
     fn test_app(tag: &str) -> Arc<AppState> {
@@ -120,7 +120,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let store = std::sync::Arc::new(porche_core::SqliteStore::open(dir.join("store.sqlite3")).unwrap());
         let exec = std::sync::Arc::new(std::sync::Mutex::new(DirectExecutor::new(
-            Runner::Shell, &dir, dir.join("keys.json"),
+            &dir, dir.join("keys.json"),
         )));
         let audit = std::sync::Arc::new(std::sync::Mutex::new(AuditLog::open(dir.join("audit.jsonl"))));
         Arc::new(AppState {
@@ -541,6 +541,46 @@ mod tests {
         assert!(
             app.store.get("q2").unwrap().is_none(),
             "over-quota create must not persist a row"
+        );
+    }
+
+    // E-26 contract: exactly ONE audit entry per mutation. The reject path
+    // (invalid spec before admission) records a single `rejected:` entry —
+    // the pre-2026-12-06 code also wrote an "ordered" entry on the success
+    // path, pairing two entries to one create (the doc-15 contract drift).
+    #[tokio::test]
+    async fn create_reject_is_exactly_one_audit_entry() {
+        let app = test_app("audit1");
+        let router = router(app.clone());
+
+        let body = "id=aud1&image_digest=not-a-digest&command=true&vcpu=1&ram_mib=128&volume_mib=&ip6=fd00%3A%3A1&gw6=fd00%3A%3Aff";
+        let res = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/w/new")
+                    .header(header::AUTHORIZATION, "Bearer user-secret")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "form re-renders on rejection");
+
+        let entries: Vec<_> = app
+            .audit
+            .lock()
+            .unwrap()
+            .entries()
+            .into_iter()
+            .filter(|e| e.object == "aud1")
+            .collect();
+        assert_eq!(entries.len(), 1, "exactly one audit entry for the mutation (E-26)");
+        assert!(
+            entries[0].result.starts_with("rejected:"),
+            "the single entry is the rejection, got: {:?}",
+            entries[0].result
         );
     }
 

@@ -16,6 +16,23 @@ use std::sync::Arc;
 
 const COOKIE: &str = "porche_token";
 
+/// Constant-time token comparison (E-31.3): a match does not leak position
+/// through timing — the byte pass is a single XOR fold over the whole value.
+/// The length is part of the token's public shape (it appears in every
+/// comparison, including the cookie's `name=value` form), so it is checked
+/// up front, the `constant_time_eq` convention.
+fn ct_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 /// The two strict AuthN domains (E-8). `/w` and children accept ONLY the user
 /// token; `/a` and children accept ONLY the admin token; cross-domain access
 /// is a 401 (UAT negative check `n1`). A surface with no configured token is
@@ -52,16 +69,17 @@ fn bearer_matches(req: &Request<axum::body::Body>, want: &str) -> bool {
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|v| v == want)
+        .is_some_and(|v| ct_eq(v, want))
 }
 
 fn cookie_matches(req: &Request<axum::body::Body>, want: &str) -> bool {
+    let want_cookie = format!("{COOKIE}={want}");
     req.headers()
         .get(header::COOKIE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|c| {
             c.split(';')
-                .any(|p| p.trim() == format!("{COOKIE}={want}"))
+                .any(|p| ct_eq(p.trim(), &want_cookie))
         })
 }
 
@@ -115,7 +133,7 @@ pub(crate) async fn auth_mw(
     let tenant_of_token = |tok: &str| -> Option<String> {
         app.tenants
             .iter()
-            .find(|(_, e)| e.token == tok)
+            .find(|(_, e)| ct_eq(&e.token, tok))
             .map(|(tid, _)| tid.clone())
     };
 
@@ -124,9 +142,9 @@ pub(crate) async fn auth_mw(
     // through to the strict 401 — a user token never opens `/a` and vice
     // versa (the split is by configured value; the UAT tokens are distinct).
     if let Some(qt) = query_token(&req) {
-        let is_user = user_want == Some(qt.as_str())
+        let is_user = user_want.is_some_and(|w| ct_eq(w, &qt))
             || (domain == Domain::User && tenant_of_token(&qt).is_some());
-        let is_admin = admin_want == Some(qt.as_str());
+        let is_admin = admin_want.is_some_and(|w| ct_eq(w, &qt));
         let ok = match domain {
             Domain::User => is_user,
             Domain::Admin => is_admin,
@@ -142,7 +160,7 @@ pub(crate) async fn auth_mw(
             // resolve the tenant from whichever credential matched
             let cred = extract_credential(&req);
             let scope = cred.as_deref().and_then(|c| {
-                if user_want == Some(c) {
+                if user_want.is_some_and(|w| ct_eq(w, c)) {
                     Some("t0".to_string()) // legacy single-tenant token
                 } else {
                     tenant_of_token(c)
@@ -283,6 +301,26 @@ pub(crate) fn audit(app: &Arc<AppState>, actor: &str, action: &str, object: &str
         .lock()
         .unwrap()
         .record(actor, action, object, result);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ct_eq;
+
+    #[test]
+    fn ct_eq_matches_identical_values() {
+        assert!(ct_eq("user-secret", "user-secret"));
+        assert!(ct_eq("", ""));
+    }
+
+    #[test]
+    fn ct_eq_rejects_near_misses_and_length_drift() {
+        assert!(!ct_eq("user-secr", "user-secret")); // a prefix of the secret
+        assert!(!ct_eq("user-secrt", "user-secret")); // one byte longer
+        assert!(!ct_eq("user-secrX", "user-secret")); // last byte differs
+        assert!(!ct_eq("user-secreT", "user-secret")); // middle byte differs
+        assert!(!ct_eq("user-secret", "user-secr")); // length drift the other way
+    }
 }
 
 // --- view models ---------------------------------------------------------------

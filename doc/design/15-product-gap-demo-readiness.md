@@ -30,7 +30,7 @@ MS-1..MS-4 did the earning.
 | `StartWorkload` (restart a stopped VM) | missing — no verb exists in `ops`/CLI | P0 |
 | `AllocateHost` / `ReleaseHost` / `ListAvailableHosts`; placement reads (`GetPlacement`, `GetDistribution`, `GetPlacementDecisions`) | missing — no Host object at all | P0/P1 |
 | `ImportImage` / `DeleteImage` — controlled rebuild (E-17; *the* tenant intake story) | missing — images are operator-placed digest dirs (`data_dir/images/`) | P0 (build-worker, doc 08 action 14) |
-| `CreateToken` / `RevokeToken` / real authN (SEC-20) | missing — static PoC tokens (E-31.3, marked; constant-time compare still open) | P1 planes |
+| `CreateToken` / `RevokeToken` / real authN (SEC-20) | missing — static PoC tokens (E-31.3, marked; constant-time compare **done** 2026-12-06) | P1 planes |
 | `CreateVpc`, `IngressRule`, `EgressRule`, `SecurityGroup`, `AttachPublicIpv4` | missing — single-host v6 subset only; **no egress control exists** (FR-20 is U1's dominant constraint) | P1 (doc 14) |
 | `CreateVolume` (standalone), `SyncVolume`, `ReleaseCheckpoint`, `MigrateWorkload` | missing — no tier R/S (A-1 spike is the gate; tier-R = P1 critical path per E-15) | P1 |
 | `GetQuota` (view — enforcement exists in web), `GetUsage` (FR-42 metering) | missing | P1 |
@@ -50,10 +50,13 @@ part. The two known **implementation debts** that gate the P0 build:
    (`pending/scheduled/starting/...` vs `Creating/Running/...`), no
    idempotent order ids. One migration now vs. under live data later.
 
-Also-open code findings from the 2026-10-23 review (still valid): create-path
-check-then-act races (`create_submit` quota/duplicate checks outside the
-executor lock); audit "exactly one entry per mutation" vs. create's
-"ordered"+settle pair (E-26 contract drift); 1,820-line `handlers.rs`.
+Code findings from the 2026-10-23 review — status as of 2026-12-06:
+create-path check-then-act races — **closed** (P0 build order 1: the atomic
+`admit_create` critical section); audit "exactly one entry per mutation" vs.
+create's "ordered"+settle pair (E-26 contract drift) — **closed** (the settle
+entry is `CreateWorkload`'s single entry; rejections are the single entry on
+fail paths); 1,820-line `handlers.rs` — **closed** (split along its seams).
+Still open: the store schema (item 2 above).
 
 ## UX: same picture
 

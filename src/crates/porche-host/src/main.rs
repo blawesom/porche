@@ -3,7 +3,7 @@
 //! desired-state table, shaped for reconciliation (I-12).
 
 use clap::{Parser, Subcommand};
-use porche_host::exec::{DirectExecutor, Runner};
+use porche_host::exec::DirectExecutor;
 use porche_host::volume;
 use porche_core::{ops, DesiredStateStore, SqliteStore, WorkloadSpec};
 use std::path::PathBuf;
@@ -101,8 +101,7 @@ fn main() -> ExitCode {
 
     let store = SqliteStore::open(&store_path)
         .unwrap_or_else(|e| die(format!("store {}: {e}", store_path.display())));
-    let runner = Runner::Shell;
-    let mut ex = DirectExecutor::new(runner, &data_dir, &keys_file);
+    let mut ex = DirectExecutor::new(&data_dir, &keys_file);
 
     match verb {
         Verb::Create { spec: path } => {

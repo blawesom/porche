@@ -5,7 +5,7 @@ One binary, role-selected at startup (I-13, doc 12 §3). The PoC implements the
 reconciliation (I-12): every verb is a desired-state-table transition plus a
 convergence step through the `Executor` trait. The MS-1 console-host
 (`porche-web`, E-28/E-29) serves the user and admin consoles over the same
-PoC adapter — `Runner::Shell` only: there is no `--dry` surface, ever (E-29).
+PoC adapter — real-execution only: there is no `--dry` surface, ever (E-29).
 
 | Crate | Role |
 |---|---|

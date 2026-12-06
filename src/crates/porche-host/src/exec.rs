@@ -1,7 +1,7 @@
 //! The direct executor: runs the real host-side operations (netns, LUKS2, CLH).
 //! MS-1 (E-29): `Runner::Dry` and `--dry-run` do not return — the executor is
-//! real-execution only (Runner::Shell); the proof is the exit runs, not prints.
-//! The CLH process is spawned jailed inside the workload netns (doc 14 §2).
+//! real-execution only; the proof is the exit runs, not prints. The CLH
+//! process is spawned jailed inside the workload netns (doc 14 §2).
 
 use crate::cmdspec::CommandSpec;
 use crate::{netns, volume};
@@ -13,34 +13,26 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Real-executor split (kept named per doc 07 §8.1): only `Shell` exists as of
-/// MS-1 — there is no dry surface, ever (E-29 milestone rule).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Runner {
-    Shell,
-}
-
+/// The real executor — there is no dry surface, ever (E-29 milestone rule):
+/// `Runner::Dry` was cut at MS-1 and the single-variant `Runner::Shell` shell
+/// around it fell away with it. The proof is the exit runs, not prints.
 pub struct DirectExecutor {
-    pub runner: Runner,
     pub data_dir: PathBuf,
     pub keys_file: PathBuf,
 }
 
 impl DirectExecutor {
     pub fn new(
-        runner: Runner,
         data_dir: impl Into<PathBuf>,
         keys_file: impl Into<PathBuf>,
     ) -> Self {
         Self {
-            runner,
             data_dir: data_dir.into(),
             keys_file: keys_file.into(),
         }
     }
 
     fn run(&self, c: &CommandSpec) -> Result<(), String> {
-        let Runner::Shell = self.runner;
         c.run()
     }
 
