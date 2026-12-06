@@ -1,0 +1,125 @@
+MS-6 software validation on node i-520a2bce (usw1) — 2026-12-06
+===============================================================
+run-id: 20261206-ms6-usw1
+gate: doc 07 §7.5.1 software gates (harness/sw-suite.sh + harness/uc-suite.sh),
+     the MS-6 row (doc 07 §8.4) — function + software perf on the cloud
+     profile; hardware-run rows stay RECORD-ONLY (E-16/v12).
+
+== fixtures ==
+node:      i-520a2bce (tinav5.c8r16p1, nested virt, ded-d326ad5a @ us-west-1b,
+           Flatcar 4881.0.0+nightly-20261111-2100 — runs/20261120-node-usw1)
+public ip: 157.250.19.89 (ssh core@, ~/.ssh/porche_integ)
+image:     sha256:96291392360e3448e6bdf46ce9c702de3e889efad3272dbee4e4419aeb81652a
+binaries:  porche   0dbc3d3d0fe28da4ee367e5eefd30184746c06f3a05795c1d4e6222cac903442
+           porche-web ad8c3e9ec0f511150ee176d10351d379c0f6724371ecf7d5b7301a5c6c7ebc34
+           (x86_64-unknown-linux-musl release; supersedes the 0dbc-era binary
+           built at the step-2 commit e9bdcc6 — the store DDL fix f043e3b)
+CLH:       v54.0 sha256 4f4f98a3... (unchanged, digest-verified at deploy)
+deploy:    harness/node-setup.sh --os flatcar (the 2026-12-06 merged recipe,
+           first production run — green end-to-end, idempotent over the
+           MS-5 sealed state)
+store:     reset before the run (the pre-fix migration had left a v1 table
+           without `revision DEFAULT 0`; 0 rows — every create had failed)
+
+== 2026-12-06 15:15-15:25 UTC — deploy + first sw attempt: DDL defect caught ==
+1. Merged node-setup.sh deployed the step-2 binaries (9b40140 recipe;
+   arg-parsing bug in the merge caught by the first invocation — fixed
+   before re-run, same commit line).
+2. Single-cycle sanity (create→running→guest S5→wipe 5/5): GREEN after the
+   store reset.
+3. sw-suite smoke (SW_LOOP_CYCLES=50): loop gate FAILED 50/50 — every
+   create `NOT NULL constraint failed: workloads.revision`. Root cause
+   (f043e3b): the v0→v1 migration hand-copied the v1 DDL and dropped
+   `revision ... DEFAULT 0`; the node's store is a REAL migrated v0 file,
+   while every unit test uses a fresh in-memory V1_SCHEMA table (default
+   present) — the class unit tests structurally cannot see. Fix: migration
+   DDL derived from V1_SCHEMA + regression test (upsert post-migration).
+   Same smoke also exposed the sw-suite `mem_last` unbound-variable edge
+   (all-wedge loop skips the drift sample, which sits after the wedge
+   `continue`) — seeded before the loop.
+4. 50-cycle smoke re-run after redeploy: ALL GATES GREEN
+   (loop wedge/durability, drift, wipe probes, rollback n=3, recreate n=3,
+   concurrency n=20).
+
+== 2026-12-06 15:25 UTC — full sw-suite (n=1000) launched ==
+nohup on the node (detached; ~33 cycles/min observed → ~30 min):
+  /tmp/ms6/sw-full (loop csv/wedge/drift) + /tmp/ms6/sw-full.out
+Consoles for the uc-suite up in parallel (no workload activity — drift
+gate stays clean): user :18081 (token ms6user + tenant map t1/ms6t1,
+quota vcpu=2/ram=2048), admin :18082 (token ms6admin); auth matrix
+verified 401/200/401/200/200.
+
+== 2026-12-06 ~15:55 UTC — sw-full VERDICT: GREEN ==
+loop n=1000 fail=0: all gates green (loop wedge/durability, drift, wipe
+probes, rollback n=10, recreate n=10, concurrency n=20). ~33 cycles/min
+(~1.8 s/cycle create+wipe) on the cloud profile.
+
+== 2026-12-06 16:00-16:40 UTC — uc-suite: two real defects found + fixed ==
+run-1/run-2 failed on U1/U2S/sibling-isolation/duplicate-id. Diagnosis:
+
+(a) harness bug — harness/uc-suite.sh mkid(): the unique-suffix counter was
+    incremented inside $(mkid); the subshell swallowed the increment, so
+    EVERY id ended in "01" and any two ids minted in the same second were
+    IDENTICAL — the second create was a silent duplicate rejection and the
+    run's failures cascaded from that. Fixed: stateless id = "uc" + 8
+    nanosecond digits (10 chars, the spec contract).
+
+(b) platform bug — DAD black hole in the first ~1 s of a guest's life:
+    the guest's /128 is TENTATIVE during DAD; until it clears the kernel
+    sources global traffic from the link-local address, and the host
+    anti-spoof (SEC-43 subset, nft netdev ingress on the tap) correctly
+    drops those frames — a workload touching the network in its first
+    second black-holes (observed: t=0 gateway ping rc=1, t=3 s rc=0;
+    counters proved the ip6-saddr rule, not the MAC rule, was the dropper).
+    Fix: bounded DAD barrier (10 s) in the platform init BEFORE the
+    porche.ready marker — the platform is network-ready when it says it is.
+    Rev 1 of the barrier used `grep`, which this busybox build compiles in
+    but does not SYMLINK into /bin — it no-opped (rc 127 → condition
+    false); rev 2 is pure-shell `case` pattern matching.
+    New platform image (kernel + patched initramfs):
+      sha256:04c8bfde1b2f2d916cd501c1985d57b404c0fef1c4e506cd89f1f0190cba9a08
+    (this dir: image-04c8b.md manifest + platform-init.dad-barrier init).
+    Verified: t=0 gateway ping rc=0 with the new image. The pre-fix image
+    (9629…) removed from the node afterwards (digests stay in
+    runs/20261120-node-usw1/manifest.txt).
+
+(c) harness bug — the suite's random ip6: `fd42:1:1::$((RANDOM % 60000+1))`
+    appends a DECIMAL number to a hex address; values >= 10000 form 5-char
+    groups (e.g. fd42:1:1::28752) which are NOT valid 16-bit hex groups
+    (max 4 digits, 0xFFFF) — the spec validator correctly rejected them
+    ("ip6 … is not a valid …"), so ~46% of random creates were silent
+    duplicate-looking failures (no row → 404 detail page → "never
+    observed a state"). This was the real cause of the U1/U2 failures in
+    runs 1-4 (compounded by (a)); the run-4 "sibling reachable" was a
+    false positive (S1B's create was rejected, its log never existed).
+    Fixed: 4-hex-digit host group via printf %04x.
+
+(d) not a defect — the sibling probe's `ping` needed `busybox ping` (the
+    initramfs ships the applet, no standalone binary; PINGRC=127).
+    And on the usw1 Flatcar (iproute2 7.0.0) `bridge link show` does not
+    DISPLAY the isolated flag even when applied (set rc=0, absent from
+    show, sibling traffic verifiably blocked) — the suite's bridge-flag
+    check is now informational; the observed ping IS the isolation gate.
+
+== 2026-12-06 16:34 UTC — uc-suite run-5 VERDICT: GREEN (fail=0) ==
+all gates pass (uc/uc-report.md): U1 create→done(rc=0)→GetEvents→wipe
+all-pass; U2 tier-E volume + ordered-stop-stays-stopped; FR-2
+Failed{reason}; sibling isolation (peer /128 unreachable — the data path
+this time, both workloads live); duplicate-id, invalid-spec, 401/404
+auth set, cross-tenant 404, over-quota, stop-on-failed WrongState,
+wipe-during-Stopping race. Store clean after the run (0 rows).
+
+== MS-6 SOFTWARE VALIDATION: COMPLETE ==
+both doc-07 §7.5.1 software gates GREEN on the cloud profile:
+  sw-suite: n=1000 loop (wedge/durability, drift 0.27%, wipe probes,
+            rollback n=10, recreate n=10, concurrency n=20) — fail=0
+  uc-suite: full use-case + functional set — fail=0
+Artifacts: sw/ (loop csv, drift, rollback/recreate/concurrency logs) and
+uc/ (report, wipe htmls, CLI negative evidence). The hardware-bound
+rows stay RECORD-ONLY (E-16/v12): sw-record-only.txt.
+Remaining: the operator walk of uc/uc-report.md is the MS-6 user test
+(doc 07 §8.6) — the report is walk-ready.
+Platform note: the guest platform image on the node is now
+sha256:04c8bfde… (DAD barrier, this dir: platform-init.dad-barrier +
+image-04c8b.md); the pre-fix 9629… image is reproducible from
+runs/20261120-node-usw1/manifest.txt.

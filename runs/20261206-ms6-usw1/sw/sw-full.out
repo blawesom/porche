@@ -1,0 +1,5 @@
+sw: loop wedge+durability (n=1000)   pass
+sw: loop memory drift <5%            pass
+sw: wipe probes (every loop cycle)   pass
+sw: rollback cleanliness (n=10)      sw: re-create idempotency (n=10)     sw: concurrency smoke (n=20)         pass
+sw: done (fail=0) — verdict class: software gate (doc 07 §7.5.1)

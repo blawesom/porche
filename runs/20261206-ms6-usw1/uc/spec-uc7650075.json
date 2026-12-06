@@ -1,0 +1,1 @@
+{"tenant_id":"t0","id":"uc8978183","image_digest":"sha256:04c8bfde1b2f2d916cd501c1985d57b404c0fef1c4e506cd89f1f0190cba9a08","command":"sleep 600","vcpu":1,"ram_mib":128,"volume":null,"ip6":"fd42:1:1::d5","gw6":"fd42:1:1::ff"}

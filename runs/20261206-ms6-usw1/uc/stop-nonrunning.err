@@ -1,0 +1,1 @@
+porche: workload uc7650075 is Failed { reason: "vm failed: platform image artifact missing: /var/lib/porche/images/sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd/kernel (digest sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd)" }, expected running

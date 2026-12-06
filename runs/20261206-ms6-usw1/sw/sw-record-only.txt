@@ -1,0 +1,3 @@
+RECORD-ONLY (hardware-bound — gate on the hardware run, E-16/v12):
+  loop per-cycle timing   /tmp/ms6/sw-full/sw-loop.csv
+  concurrency durations   /tmp/ms6/sw-full/sw-concurrency.csv
