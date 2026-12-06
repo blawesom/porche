@@ -1,45 +1,35 @@
-//! `porche` — one binary, role-selected at startup (I-13, doc 12 §3). The PoC
-//! implements the **host-agent** role only (doc 07 §2): four verbs over the local
-//! desired-state table, shaped for reconciliation (I-12).
+//! The host-agent role's CLI — the verbs over the local desired-state table
+//! (doc 07 §2, shaped for reconciliation I-12).
+//!
+//! (doc 16 §3.1: the `porche` bin moved to its own crate and owns role
+//! dispatch — this crate is the executor lib behind the `porche host-agent`
+//! role. The verb surface is unchanged: `porche host-agent create|status|
+//! stop|wipe`.)
 
-use clap::{Parser, Subcommand};
-use porche_host::exec::DirectExecutor;
-use porche_host::volume;
+use crate::exec::DirectExecutor;
+use crate::volume;
+use clap::{Args, Subcommand};
 use porche_core::{ops, DesiredStateStore, SqliteStore, WorkloadSpec};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-#[derive(Parser)]
-#[command(
-    name = "porche",
-    version,
-    about = "PORCHE — one binary, role-selected at startup (I-13); PoC role: host-agent (doc 07 §2)"
-)]
-struct Cli {
+#[derive(Args)]
+pub struct HostAgentArgs {
+    /// Desired-state table (SQLite — doc 12 §8, E-27).
+    #[arg(long, default_value = "/var/lib/porche/desired-state.sqlite3")]
+    pub store: PathBuf,
+    /// Base dir for volume regions, sockets, pid files, console logs, images.
+    #[arg(long, default_value = "/var/lib/porche")]
+    pub data_dir: PathBuf,
+    /// Mock KMS: one root-only JSON file (doc 07 §2).
+    #[arg(long, default_value = volume::DEFAULT_KEYS_FILE)]
+    pub keys_file: PathBuf,
     #[command(subcommand)]
-    role: Role,
+    pub verb: Verb,
 }
 
 #[derive(Subcommand)]
-enum Role {
-    /// Host-side agent: create/status/stop/wipe over the desired-state table.
-    HostAgent {
-        /// Desired-state table (SQLite — doc 12 §8, E-27).
-        #[arg(long, default_value = "/var/lib/porche/desired-state.sqlite3")]
-        store: PathBuf,
-        /// Base dir for volume regions, sockets, pid files, console logs, images.
-        #[arg(long, default_value = "/var/lib/porche")]
-        data_dir: PathBuf,
-        /// Mock KMS: one root-only JSON file (doc 07 §2).
-        #[arg(long, default_value = volume::DEFAULT_KEYS_FILE)]
-        keys_file: PathBuf,
-        #[command(subcommand)]
-        verb: Verb,
-    },
-}
-
-#[derive(Subcommand)]
-enum Verb {
+pub enum Verb {
     /// Converge a workload: netns → volume → VM → running.
     Create {
         /// Workload spec JSON (see src/examples/).
@@ -60,7 +50,7 @@ enum Verb {
 }
 
 fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
-    if s.len() % 2 != 0 || s.is_empty() {
+    if !s.len().is_multiple_of(2) || s.is_empty() {
         return Err(format!("bad hex length: {s:?}"));
     }
     (0..s.len())
@@ -90,22 +80,14 @@ fn die(e: impl std::fmt::Display) -> ! {
     std::process::exit(1)
 }
 
-fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let Role::HostAgent {
-        store: store_path,
-        data_dir,
-        keys_file,
-        verb,
-    } = cli.role;
+pub fn run(args: &HostAgentArgs) -> ExitCode {
+    let store = SqliteStore::open(&args.store)
+        .unwrap_or_else(|e| die(format!("store {}: {e}", args.store.display())));
+    let mut ex = DirectExecutor::new(&args.data_dir, &args.keys_file);
 
-    let store = SqliteStore::open(&store_path)
-        .unwrap_or_else(|e| die(format!("store {}: {e}", store_path.display())));
-    let mut ex = DirectExecutor::new(&data_dir, &keys_file);
-
-    match verb {
+    match &args.verb {
         Verb::Create { spec: path } => {
-            let text = std::fs::read_to_string(&path)
+            let text = std::fs::read_to_string(path)
                 .unwrap_or_else(|e| die(format!("spec {}: {e}", path.display())));
             let spec: WorkloadSpec = serde_json::from_str(&text)
                 .unwrap_or_else(|e| die(format!("spec {}: {e}", path.display())));
@@ -119,15 +101,16 @@ fn main() -> ExitCode {
         Verb::Status { id } => {
             let records = match id {
                 Some(id) => vec![store
-                    .get(&id)
+                    .get(id)
                     .unwrap_or_else(|e| die(e))
                     .unwrap_or_else(|| die(format!("workload not found: {id}")))],
                 None => store.list().unwrap_or_else(|e| die(e)),
             };
-            println!(
+            let header = format!(
                 "{:<10} {:<10} {:>5} {:>7}  {:<30} {}",
                 "ID", "STATE", "VCPU", "RAM", "IP6", "VOLUME"
             );
+            println!("{header}");
             for r in records {
                 let vol = r
                     .spec
@@ -153,14 +136,14 @@ fn main() -> ExitCode {
         }
 
         Verb::Stop { id } => {
-            ops::stop(&store, &mut ex, &id).unwrap_or_else(|e| die(e));
+            ops::stop(&store, &mut ex, id).unwrap_or_else(|e| die(e));
             println!("stopped");
             ExitCode::SUCCESS
         }
 
         Verb::Wipe { id, markers } => {
             let markers = load_markers(markers.as_ref());
-            let report = ops::wipe(&store, &mut ex, &id, &markers).unwrap_or_else(|e| die(e));
+            let report = ops::wipe(&store, &mut ex, id, &markers).unwrap_or_else(|e| die(e));
             println!(
                 "{}",
                 serde_json::to_string_pretty(&report).unwrap_or_default()

@@ -3,10 +3,8 @@ name = "porche-host"
 version.workspace = true
 edition.workspace = true
 
-[[bin]]
-name = "porche"
-path = "src/main.rs"
-
+# The `porche` bin lives in crates/porche (doc 16 §3.1) — this crate is the
+# executor lib behind the host-agent role.
 [dependencies]
 porche-core = { path = "../porche-core" }
 porche-clh = { path = "../porche-clh" }

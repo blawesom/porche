@@ -1,9 +1,12 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/porche",
     "crates/porche-core",
     "crates/porche-clh",
+    "crates/porche-ctl",
     "crates/porche-host",
+    "crates/porche-kms",
     "crates/porche-web",
 ]
 
@@ -11,7 +14,8 @@ members = [
 version = "0.1.0"
 edition = "2021"
 
-# PORCHE — one binary, role-selected at startup (I-13, doc 12 §3).
-# PoC scope (doc 07 §2): only the host-agent role exists; the workspace is the
-# seed the P0 roles (tenant-plane, admin-plane, kms, storage-worker,
-# build-worker) grow into without re-shaping the core.
+# PORCHE — one binary, role-selected at startup (I-13, doc 12 §3). The
+# `porche` crate owns the bin and role dispatch (doc 16 §3.1); `porche-host`
+# is the executor lib behind the host-agent role, `porche-ctl` the gRPC
+# contracts the planes serve, `porche-kms` the KMS v0. The P0 plane roles
+# grow in slices 3.2-3.6 (doc 16) without re-shaping the core.

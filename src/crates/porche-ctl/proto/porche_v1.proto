@@ -1,0 +1,387 @@
+// PORCHE P0 control-plane contracts (doc 16 slice 3.1; doc 12 §6).
+//
+// Method names are the frozen doc-09 map (E-21) — the porche-web ConsoleApi
+// trait is the mirror; the P1 adapter speaks this to the planes and the UIs
+// survive the swap (doc 12 §9).
+//
+// Hosts dial out only (I-11 — zero inbound ports on hosts): one long-lived
+// bidirectional stream per plane per host; desired-state deltas down,
+// reports/events up; reconnect = backoff + full resync (the desired-state
+// table is the protocol state — redelivery is harmless, the host store
+// dedupes per (id, origin, order_id, revision)).
+syntax = "proto3";
+
+package porche.v1;
+
+// ============================== tenant plane ==============================
+
+service TenantPlane {
+  // --- tenant API (the doc-09 frozen map, P0 surface — doc 16 §3.1) ---
+  rpc CreateWorkload (CreateWorkloadRequest) returns (Workload);
+  rpc StopWorkload (StopWorkloadRequest) returns (Workload);
+  rpc DeleteWorkload (DeleteWorkloadRequest) returns (WipeReport);
+  rpc GetWorkload (GetWorkloadRequest) returns (Workload);
+  rpc ListWorkloads (ListWorkloadsRequest) returns (ListWorkloadsResponse);
+  rpc GetConsole (GetConsoleRequest) returns (ConsoleText);
+  rpc GetEvents (GetEventsRequest) returns (Events);
+  rpc ListVolumes (ListVolumesRequest) returns (ListVolumesResponse);
+  rpc DeleteVolume (DeleteVolumeRequest) returns (WipeReport);
+  rpc ListImages (ListImagesRequest) returns (ListImagesResponse);
+
+  // --- host channel B (doc 12 Fig 12.3): workload desired state ---
+  // Down: full resync on connect, then deltas; up: acks, state reports,
+  // events, console tails.
+  rpc HostChannel (stream HostToPlane) returns (stream PlaneToHost);
+}
+
+// ============================== admin plane ===============================
+
+service AdminPlane {
+  // --- admin API (doc 16 §3.1; reimage = P1 stub, doc 16 §3.4) ---
+  rpc ListHosts (ListHostsRequest) returns (ListHostsResponse);
+  // Writes an admin-origin row on the target host's table (drain wins —
+  // E-8 rule 1; the reconciler enforces the precedence, doc 16 §3.5).
+  rpc DrainWorkload (DrainWorkloadRequest) returns (DrainAck);
+  rpc ReadAudit (ReadAuditRequest) returns (AuditEntries);
+
+  // --- host channel A: drain · reimage · attest (doc 12 Fig 12.3) ---
+  rpc HostChannel (stream HostToPlane) returns (stream PlaneToHost);
+}
+
+// ================================== KMS ===================================
+
+service Kms {
+  // Trust-on-first-use (P0 dev mode — doc 16 §3.2): the first cert request
+  // per host id creates the identity; later ones must match the stored
+  // public key. Attestation-gated enrollment is the P1 form of this call.
+  rpc EnrollHost (EnrollHostRequest) returns (EnrollHostResponse);
+  // Envelope: AES-256-GCM wrap; the KEK never enters PostgreSQL (E-15).
+  rpc WrapDek (WrapDekRequest) returns (WrappedDek);
+  // Host-identity-bound: the mTLS peer certificate IS the identity
+  // (SEC-24 shape, dev-grade).
+  rpc UnwrapDek (UnwrapDekRequest) returns (DekOut);
+}
+
+// ============================ tenant objects ==============================
+
+enum WorkloadState {
+  WORKLOAD_STATE_UNSPECIFIED = 0;
+  PENDING = 1;
+  SCHEDULED = 2;
+  STARTING = 3;
+  RUNNING = 4;
+  STOPPED = 5;
+  DONE = 6;
+  FAILED = 7;
+  REAPED = 8;
+}
+
+message Volume {
+  uint32 size_mib = 1;
+  string tier = 2;
+}
+
+// The plane's view of one workload (reads return this). The fields mirror
+// the PoC WorkloadSpec + derived state; `state_reason` carries the
+// explainability rule (doc 05 §2 — why pending, why rejected).
+message Workload {
+  string tenant_id = 1;
+  string id = 2;
+  string image_digest = 3;
+  string command = 4;
+  uint32 vcpu = 5;
+  uint32 ram_mib = 6;
+  // A set volume message = the workload carries a tier-E region; absent = none.
+  Volume volume = 7;
+  string ip6 = 8;
+  string gw6 = 9;
+  WorkloadState state = 10;
+  string state_reason = 11;
+  // Set when state = DONE (the guest's exit code, the PERF-1 marker).
+  uint32 exit_code = 12;
+  string created_at = 13;   // RFC 3339
+  uint64 revision = 14;     // order identity (the dedupe key, doc 16 §2)
+}
+
+// DeleteWorkload / DeleteVolume — an operation, not a row delete (FR-3):
+// the returned report IS the result (the wipe the page renders).
+message Probe {
+  string name = 1;
+  bool pass = 2;
+  string detail = 3;
+}
+
+message WipeReport {
+  string id = 1;
+  repeated Probe probes = 2;
+  bool all_pass = 3;
+}
+
+message Event {
+  string id = 1;
+  string kind = 2;       // the transition name (FR-2)
+  string detail = 3;
+  string at = 4;         // RFC 3339
+}
+
+message Events {
+  repeated Event events = 1;
+}
+
+message ConsoleText {
+  string id = 1;
+  // The recorded serial-log text (host-local, lifetime-bounded — E-19).
+  string text = 2;
+}
+
+message Image {
+  string digest = 1;
+  string manifest = 2;   // the §7.1 fixture record of that image
+}
+
+// ============================ tenant requests =============================
+
+message CreateWorkloadRequest {
+  // The caller's scope — the plane fixes this from the matched token; it
+  // rides the message so the P0 adapter and the P1 adapter share the wire.
+  string tenant_id = 1;
+  string id = 2;
+  string image_digest = 3;
+  string command = 4;
+  uint32 vcpu = 5;
+  uint32 ram_mib = 6;
+  Volume volume = 7;
+  string ip6 = 8;
+  string gw6 = 9;
+}
+
+message StopWorkloadRequest {
+  string tenant_id = 1;
+  string id = 2;
+}
+
+message DeleteWorkloadRequest {
+  string tenant_id = 1;
+  string id = 2;
+}
+
+message GetWorkloadRequest {
+  string tenant_id = 1;
+  string id = 2;
+}
+
+message ListWorkloadsRequest {
+  string tenant_id = 1;
+}
+
+message ListWorkloadsResponse {
+  repeated Workload workloads = 1;
+}
+
+message GetConsoleRequest {
+  string tenant_id = 1;
+  string id = 2;
+}
+
+message GetEventsRequest {
+  string tenant_id = 1;
+  string id = 2;
+}
+
+message ListVolumesRequest {
+  string tenant_id = 1;
+}
+
+// Volumes live with their workload in the P0 (no standalone CreateVolume):
+// the list is the caller's workloads that carry a tier-E region.
+message ListVolumesResponse {
+  repeated Workload workloads = 1;
+}
+
+message DeleteVolumeRequest {
+  string tenant_id = 1;
+  string id = 2;
+}
+
+message ListImagesRequest {
+  string tenant_id = 1;
+}
+
+message ListImagesResponse {
+  repeated Image images = 1;
+}
+
+// ============================ admin objects ===============================
+
+message Host {
+  string id = 1;
+  string fabric_ip6 = 2;
+  string state = 3;      // enrolled · online · draining · …
+  string cert_fingerprint = 4;
+}
+
+message ListHostsRequest {}
+
+message ListHostsResponse {
+  repeated Host hosts = 1;
+}
+
+message DrainWorkloadRequest {
+  string host_id = 1;
+  string workload_id = 2;
+  string reason = 3;     // the audit entry's why (the E-26 convention)
+}
+
+message DrainAck {
+  string host_id = 1;
+  string workload_id = 2;
+  uint64 revision = 3;   // the admin-origin row's order identity
+}
+
+message AuditEntry {
+  string actor = 1;
+  string object = 2;
+  string action = 3;
+  string at = 4;         // RFC 3339
+  string detail = 5;
+}
+
+message ReadAuditRequest {
+  uint32 limit = 1;
+}
+
+message AuditEntries {
+  repeated AuditEntry entries = 1;
+}
+
+// ================================== KMS ===================================
+
+message EnrollHostRequest {
+  string host_id = 1;
+  bytes public_key = 2;  // the host's enrollment public key (TOFU binding)
+}
+
+message EnrollHostResponse {
+  bytes identity_cert = 1;   // the host's mTLS identity (issued by the dev CA)
+  bytes identity_key = 2;
+  bytes ca_cert = 3;         // so the host can verify the planes
+}
+
+message WrapDekRequest {
+  string dek_id = 1;
+  bytes dek = 2;
+  string tenant_id = 3;
+}
+
+message WrappedDek {
+  string dek_id = 1;
+  bytes nonce = 2;
+  bytes ciphertext = 3;
+  bytes tag = 4;
+}
+
+message UnwrapDekRequest {
+  string dek_id = 1;
+  bytes nonce = 2;
+  bytes ciphertext = 3;
+  bytes tag = 4;
+}
+
+message DekOut {
+  string dek_id = 1;
+  bytes dek = 2;
+}
+
+// ============================ host channel ================================
+// Shared by both planes' HostChannel streams (doc 12 §6). Orders are
+// idempotent and versioned — the desired-state table makes redelivery
+// harmless (I-12).
+
+enum Origin {
+  ORIGIN_UNSPECIFIED = 0;
+  TENANT = 1;
+  // Admin-origin rows gate tenant rows — drain wins (E-8 rule 1). The
+  // store is origin-neutral by design; the precedence lives in the
+  // host reconciler (doc 16 §3.5).
+  ADMIN = 2;
+}
+
+// Values are DESIRED_-prefixed: proto3 enum values are package-scoped
+// (C++ scoping), so bare RUNNING/STOPPED would collide with WorkloadState.
+enum DesiredState {
+  DESIRED_STATE_UNSPECIFIED = 0;
+  DESIRED_CREATE = 1;    // converge to running
+  DESIRED_RUNNING = 2;
+  DESIRED_STOPPED = 3;
+  DESIRED_ABSENT = 4;    // deleted (wiped) — the row goes away after the wipe
+}
+
+message WorkloadOrder {
+  string tenant_id = 1;
+  string id = 2;
+  // The full spec rides every order so a resync'd host can converge without
+  // a second fetch (the table is the protocol state).
+  string image_digest = 3;
+  string command = 4;
+  uint32 vcpu = 5;
+  uint32 ram_mib = 6;
+  Volume volume = 7;
+  string ip6 = 8;
+  string gw6 = 9;
+  DesiredState desired = 10;
+  Origin origin = 11;
+  string order_id = 12;
+  uint64 revision = 13;
+}
+
+// Host → plane.
+message HostToPlane {
+  oneof msg {
+    // The host finished its full resync of the desired-state table.
+    ResyncDone resync_done = 1;
+    // The host applied one order (idempotency ack).
+    OrderAck order_ack = 2;
+    // Observed state of one workload (the report half of the
+    // report/attest split — doc 08 A-3).
+    StateReport state_report = 3;
+    // One lifecycle event for the tenant event table (FR-2).
+    Event event = 4;
+    // A tail chunk of a workload's recorded console (FR-6; host-local, E-19).
+    ConsoleChunk console_chunk = 5;
+  }
+}
+
+// Plane → host.
+message PlaneToHost {
+  oneof msg {
+    // On connect: the full desired-state table (the resync), then deltas.
+    Resync resync = 1;
+    // One delta: a new or updated order for one workload.
+    WorkloadOrder order = 2;
+  }
+}
+
+message Resync {
+  repeated WorkloadOrder orders = 1;
+}
+
+message ResyncDone {}
+
+message OrderAck {
+  string id = 1;
+  string order_id = 2;
+  uint64 revision = 3;
+}
+
+message StateReport {
+  string id = 1;
+  WorkloadState state = 2;
+  string reason = 3;
+  uint32 exit_code = 4;
+}
+
+message ConsoleChunk {
+  string id = 1;
+  bytes tail = 2;
+  bool final = 3;
+}

@@ -1,0 +1,7 @@
+[package]
+name = "porche-kms"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+porche-ctl = { path = "../porche-ctl" }

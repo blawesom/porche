@@ -1,0 +1,21 @@
+[package]
+name = "porche"
+version.workspace = true
+edition.workspace = true
+
+# The one binary (I-13, doc 12 §3): role-selected at startup. doc 16 §3.1 —
+# this crate owns the CLI/role dispatch; the PoC verbs ride porche-host, the
+# plane roles serve the porche-ctl gRPC contracts (scaffold until 3.2-3.4).
+[dependencies]
+porche-core = { path = "../porche-core" }
+porche-host = { path = "../porche-host" }
+porche-ctl = { path = "../porche-ctl" }
+porche-kms = { path = "../porche-kms" }
+clap = { version = "4.6.7", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+tonic = { version = "0.12", features = ["tls"] }
+futures = "0.3"
+
+[dev-dependencies]
+tokio-stream = { version = "0.1", features = ["net"] }
