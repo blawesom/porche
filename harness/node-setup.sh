@@ -34,8 +34,15 @@
 set -euo pipefail
 
 [ "$(id -u)" -eq 0 ] || { echo "must run as root (netns, cryptsetup, sysctl)"; exit 1; }
-B=${1:?usage: node-setup.sh <node-bundle-dir> [--os auto|rocky|fcos|flatcar]}
-OS=${2:-auto}
+B="" OS=auto
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --os) OS=${2:?--os needs a value}; shift 2 ;;
+        --os=*) OS=${1#--os=}; shift ;;
+        *) [ -z "$B" ] || { echo "unexpected argument: $1"; exit 2; }; B=$1; shift ;;
+    esac
+done
+[ -n "$B" ] || { echo "usage: node-setup.sh <node-bundle-dir> [--os auto|rocky|fcos|flatcar]"; exit 2; }
 case "$OS" in
     auto|rocky|fcos|flatcar) ;;
     *) echo "bad --os: $OS"; exit 2 ;;

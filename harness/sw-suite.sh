@@ -44,6 +44,10 @@ EOF
 LOOP_N=${SW_LOOP_CYCLES:-1000}
 step "loop wedge+durability (n=$LOOP_N)"
 mem_base=$(awk '/MemAvailable/{print $2}' /proc/meminfo)
+# seed the drift sample: when EVERY cycle wedges, the in-loop sample never
+# runs (it sits after the wedge `continue`) and the drift gate would die on
+# an unbound variable instead of reporting (observed 2026-12-06, n=50 smoke)
+mem_last=$mem_base
 : >"$RD/sw-loop.csv"
 : >"$RD/sw-wedge.txt"
 WEDGE=0

@@ -239,19 +239,13 @@ impl SqliteStore {
     /// tenant-origin, order-less (revision 0).
     fn migrate_v0_to_v1(conn: &mut Connection) -> Result<(), StoreError> {
         let tx = conn.transaction()?;
-        tx.execute_batch(
-            "CREATE TABLE workloads_mig (
-                 id         TEXT NOT NULL,
-                 origin     TEXT NOT NULL,
-                 order_id   TEXT,
-                 revision   INTEGER NOT NULL,
-                 spec_json  TEXT NOT NULL,
-                 state_json TEXT NOT NULL,
-                 created_at INTEGER NOT NULL,
-                 updated_at INTEGER NOT NULL,
-                 PRIMARY KEY (id, origin)
-             );",
-        )?;
+        // the migration table is the V1 shape under a temp name — derived,
+        // never re-spelled, so the two can't drift (2026-12-06: a hand-copied
+        // DDL dropped `revision DEFAULT 0` and every post-migration `upsert`
+        // hit a NOT NULL failure on real v0 stores — unit tests only saw
+        // fresh V1_SCHEMA tables, which carry the default)
+        let ddl = Self::V1_SCHEMA.replace("workloads", "workloads_mig");
+        tx.execute_batch(&ddl)?;
         let rows: Vec<(String, String)> = {
             let mut stmt = tx.prepare("SELECT id, state_json FROM workloads;")?;
             let mut out = Vec::new();
@@ -986,6 +980,19 @@ mod tests {
         drop(store);
         let store = SqliteStore::open(&path).unwrap();
         assert_eq!(store.list().unwrap().len(), 4);
+        // regression (2026-12-06, node i-520a2bce): the migrated table must be
+        // the V1 shape EXACTLY — `upsert` omits `order_id`/`revision`, so the
+        // columns need their defaults. A hand-copied migration DDL dropped
+        // `revision DEFAULT 0` and every create on a real v0 store failed
+        // NOT NULL while fresh in-memory stores (V1_SCHEMA) stayed green.
+        store
+            .upsert(&spec("mig-new"), &WorkloadState::Starting)
+            .expect("upsert on a migrated store must not hit NOT NULL");
+        assert_eq!(
+            store.get("mig-new").unwrap().unwrap().revision,
+            0,
+            "omitted revision must default to 0"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
