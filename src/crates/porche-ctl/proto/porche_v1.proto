@@ -42,6 +42,9 @@ service AdminPlane {
   // Writes an admin-origin row on the target host's table (drain wins —
   // E-8 rule 1; the reconciler enforces the precedence, doc 16 §3.5).
   rpc DrainWorkload (DrainWorkloadRequest) returns (DrainAck);
+  // Remove the host's admin-origin drain row. The host reconciler then
+  // follows the tenant row again (E-8 precedence stays unchanged).
+  rpc LiftDrain (DrainWorkloadRequest) returns (DrainAck);
   rpc ReadAudit (ReadAuditRequest) returns (AuditEntries);
 
   // --- host channel A: drain · reimage · attest (doc 12 Fig 12.3) ---
@@ -218,6 +221,9 @@ message Host {
   string fabric_ip6 = 2;
   string state = 3;      // enrolled · online · draining · …
   string cert_fingerprint = 4;
+  // Observed on Channel A only — admin navigation ids, never cross-tenant
+  // workload specs or consoles (the two-plane boundary stays intact).
+  repeated string active_workload_ids = 5;
 }
 
 message ListHostsRequest {}

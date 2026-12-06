@@ -1,8 +1,9 @@
-//! porche — the P0 plane roles (doc 16 §3.1 scaffold).
+//! porche — the P0 plane roles (doc 16).
 //!
-//! The three plane roles serve their doc-09 gRPC surface over tonic. In this
-//! slice every method answers `Unimplemented` (the honest scaffold: the
-//! channels, the mTLS and the wire are real; the logic lands in 3.2-3.4).
+//! TenantPlane (3.3) and AdminPlane (3.4) serve their real TenantStore /
+//! AdminStore-backed services over tonic. The KMS role remains a scaffold
+//! until the deferred slice 3.2. `--database-url` selects Postgres; dev mode
+//! uses the corresponding in-memory store.
 
 pub mod planes;
 
@@ -21,6 +22,14 @@ pub struct PlaneArgs {
     /// Plaintext without it (dev only — the channels are unauthenticated).
     #[arg(long)]
     pub identity: Option<PathBuf>,
+    /// Postgres DSN for the plane's own database. Without it use the dev
+    /// in-memory store (no external DB; process-lifetime persistence).
+    #[arg(long, env = "PORCHE_DATABASE_URL")]
+    pub database_url: Option<String>,
+    /// Operator-placed image directory (digest dirs + manifest.txt) to
+    /// register into the tenant plane. No host images are copied over gRPC.
+    #[arg(long)]
+    pub image_dir: Option<PathBuf>,
 }
 
 pub(crate) fn die(e: impl std::fmt::Display) -> ! {
@@ -34,13 +43,11 @@ pub(crate) fn resolve(
     default: &str,
     args: &PlaneArgs,
 ) -> (SocketAddr, Option<porche_ctl::mtls::MtlsIdentity>) {
-    let addr = args
-        .listen
-        .unwrap_or_else(|| {
-            default
-                .parse()
-                .unwrap_or_else(|e| die(format!("{role}: bad default listen {default:?}: {e}")))
-        });
+    let addr = args.listen.unwrap_or_else(|| {
+        default
+            .parse()
+            .unwrap_or_else(|e| die(format!("{role}: bad default listen {default:?}: {e}")))
+    });
     let identity = args.identity.as_ref().map(|dir| {
         porche_ctl::mtls::MtlsIdentity::load(dir)
             .unwrap_or_else(|e| die(format!("identity dir {}: {e}", dir.display())))
@@ -77,7 +84,7 @@ pub(crate) async fn bind_and_await(
     addr: SocketAddr,
     fut: impl std::future::Future<Output = Result<(), tonic::transport::Error>>,
 ) -> Result<(), String> {
-    println!("porche: {role}: serving on {addr} (doc 16 slice 3.1 scaffold)");
+    println!("porche: {role}: serving on {addr}");
     tokio::select! {
         r = fut => r.map_err(|e| e.to_string()),
         _ = tokio::signal::ctrl_c() => {

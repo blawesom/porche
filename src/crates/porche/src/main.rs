@@ -2,11 +2,9 @@
 //!
 //! P0 roles (doc 16): `host-agent` (the PoC — green since MS-1), and the
 //! control-plane roles `tenant-plane` / `admin-plane` / `kms`, which serve
-//! the doc-09 gRPC surface (porche-ctl). Slice 3.1: the plane roles are the
-//! **scaffold** — the services are served (so the mTLS channels and the
-//! host dial-out have something to reach) but every method answers
-//! `Unimplemented` until slices 3.2-3.4 fill them (the KMS envelope, the
-//! PG-backed planes).
+//! the doc-09 gRPC surface (porche-ctl). The tenant and admin roles host
+//! their full 3.3/3.4 implementations (stores, host channels and UI over
+//! gRPC); KMS stays unimplemented until its deferred slice 3.2.
 
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;

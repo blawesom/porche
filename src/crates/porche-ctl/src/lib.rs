@@ -8,7 +8,11 @@
 //!   (the host dials out only, I-11; strong AuthN everywhere, Fig 12.3).
 //!   The dev CA that ISSUES the certs is the KMS (slice 3.2).
 
+pub mod admin_service;
+pub mod common;
 pub mod mtls;
+pub mod store;
+pub mod tenant_service;
 
 pub mod v1 {
     tonic::include_proto!("porche.v1");
